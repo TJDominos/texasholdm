@@ -1,0 +1,16 @@
+{
+  "name": "royal-blackjack",
+  "version": "1.0.0",
+  "frontend": {
+    "buildDir": "dist"
+  },
+  "backend": {
+    "runtime": "node",
+    "entrypoint": "room-server.mjs",
+    "port": 8080
+  },
+  "runtime": {
+    "tier": "lite",
+    "inactivityTimeoutSeconds": 300
+  }
+}

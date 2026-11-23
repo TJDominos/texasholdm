@@ -1,0 +1,1652 @@
+# randseed-workflow-version: 18
+name: Deploy to RandSeed Sandbox
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: Unique deployment identifier assigned by the platform
+        required: true
+        type: string
+      commit_sha:
+        description: Git commit SHA to deploy
+        required: true
+        type: string
+      game_id:
+        description: Globally unique game identifier
+        required: true
+        type: string
+      deployment_environment:
+        description: RandSeed deployment environment
+        required: true
+        type: choice
+        options:
+          - dev
+          - test
+          - production
+  repository_dispatch:
+    types:
+        - randseed-sdk-release
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      # Step 1: Resolve the deployment environment, platform API endpoint, and OIDC audience
+      - name: Resolve RandSeed deployment environment
+        id: target_environment
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.deployment_environment }}
+        run: |
+          set -Eeuo pipefail
+          case "$TARGET_ENVIRONMENT" in
+            dev)
+              API_URL="https://devcreator.randseed.org"
+              OIDC_AUDIENCE="randseed-gamecreator"
+              ;;
+            test)
+              API_URL="https://testcreator.randseed.org"
+              OIDC_AUDIENCE="randseed-gamecreator-test"
+              ;;
+            production)
+              API_URL="https://creator.randseed.org"
+              OIDC_AUDIENCE="randseed-gamecreator-production"
+              ;;
+            *)
+              echo "::error::Unsupported RandSeed deployment environment"
+              exit 1
+              ;;
+          esac
+          printf 'api_url=%s\n' "$API_URL" >> "$GITHUB_OUTPUT"
+          printf 'oidc_audience=%s\n' "$OIDC_AUDIENCE" >> "$GITHUB_OUTPUT"
+
+      # Step 2: Check out the repository at the target commit
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      # Step 3: Detect the deployment mode and inspect the manifest contract
+      - name: Detect deployment mode and parse manifest
+        id: detect_mode
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+
+          const configPath = path.resolve('randseed.fullstack.json');
+          if (!fs.existsSync(configPath)) {
+            console.log('randseed.fullstack.json not found; using the classic static web game build path');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'is_fullstack=false\n');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'frontend_build_dir=dist\n');
+            process.exit(0);
+          }
+
+          console.log('randseed.fullstack.json contract found; using the fixed-runtime code package build path');
+          let config;
+          try {
+            config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+          } catch (err) {
+            console.error('Failed to parse randseed.fullstack.json; expected valid JSON:', err.message);
+            process.exit(1);
+          }
+
+          const frontendBuildDir = (config.frontend && (config.frontend.assetsPath || config.frontend.output_dir || config.frontend.buildDir)) || 'dist';
+          const backendRuntime = (config.backend && typeof config.backend.runtime === 'string' && config.backend.runtime.trim().toLowerCase()) || '';
+          const backendEntrypoint = (config.backend && typeof config.backend.entrypoint === 'string' && config.backend.entrypoint.trim()) || '';
+          const backendPort = config.backend?.port ?? 8080;
+          const runtimeTier = (config.runtime && (config.runtime.spec || config.runtime.tier)) || 'lite';
+          const inactivityTimeout = (config.runtime && (config.runtime.inactivityTimeoutSeconds || (config.runtime.inactivity_timeout_ms ? Math.round(config.runtime.inactivity_timeout_ms / 1000) : 300))) || 300;
+          const enableInternet = Boolean(config.runtime && (config.runtime.enableInternet || config.runtime.enable_internet));
+
+          // Validate that configured paths stay within the repository
+          if (frontendBuildDir.includes('..') || path.isAbsolute(frontendBuildDir)) {
+            console.error('Frontend build directory must be repository-relative; path traversal is not allowed');
+            process.exit(1);
+          }
+          const supportedRuntimes = ['rust', 'go', 'golang', 'cpp', 'c++', 'c', 'zig', 'native', 'nodejs', 'node', 'nodejs-22', 'node-22', 'node22', 'nodejs-24', 'node-24', 'node24', 'dotnet', 'dotnet-8', 'dotnet8', 'csharp', 'c#'];
+          if (!supportedRuntimes.includes(backendRuntime) || config.backend?.dockerfile) {
+            console.error('Full-stack backends must declare a supported fixed runtime; Dockerfile deployments are no longer supported. See the Creator Portal fixed-runtime migration guide.');
+            process.exit(1);
+          }
+          if (!backendEntrypoint || backendEntrypoint.includes('..') || backendEntrypoint.includes('\\') || backendEntrypoint.includes(':') || /[\x00-\x1f\x7f]/.test(backendEntrypoint) || backendEntrypoint.split('/').some(part => !part || part === '.') || backendEntrypoint === 'manifest.json') {
+            console.error('Backend entrypoint must be a repository-relative file path');
+            process.exit(1);
+          }
+          if (!Number.isInteger(backendPort) || backendPort !== 8080) {
+            console.error('Fixed runtime backends must listen on port 8080');
+            process.exit(1);
+          }
+          if (enableInternet) {
+            console.error('Fixed runtime backends run without Internet access; remove enableInternet from randseed.fullstack.json');
+            process.exit(1);
+          }
+          if (!['lite', 'basic', 'standard', 'standard-1', 'standard-2', 'standard-3', 'standard-4'].includes(runtimeTier)
+            || !Number.isInteger(inactivityTimeout) || inactivityTimeout < 1 || inactivityTimeout > 21600) {
+            console.error('Runtime tier or inactivity timeout is invalid; see the fixed-runtime deployment guide');
+            process.exit(1);
+          }
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'is_fullstack=true\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `frontend_build_dir=${frontendBuildDir}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `backend_runtime=${backendRuntime}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `backend_entrypoint=${backendEntrypoint}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `backend_port=${backendPort}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `runtime_tier=${runtimeTier}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `inactivity_timeout=${inactivityTimeout}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `enable_internet=${enableInternet}\n`);
+          NODE
+
+      # Step 4: Set up Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Step 5: Install dependencies and build or stage static assets
+      - name: Install dependencies and build or stage static files
+        id: install_build
+        shell: bash
+        env:
+          BUILD_DIR: ${{ steps.detect_mode.outputs.frontend_build_dir }}
+          VITE_RANDSEED_GAME_ID: ${{ inputs.game_id }}
+        run: |
+          set -Eeuo pipefail
+          if [ -f package.json ]; then
+            if [ -f pnpm-lock.yaml ]; then
+              corepack enable
+              pnpm install --frozen-lockfile || { echo "failure_class=DEPENDENCY_INSTALL_FAILED" >> "$GITHUB_OUTPUT"; exit 1; } || { echo "failure_class=DEPENDENCY_INSTALL_FAILED" >> "$GITHUB_OUTPUT"; exit 1; }
+              pnpm run build
+            elif [ -f yarn.lock ]; then
+              corepack enable
+              yarn install --frozen-lockfile || { echo "failure_class=DEPENDENCY_INSTALL_FAILED" >> "$GITHUB_OUTPUT"; exit 1; } || { echo "failure_class=DEPENDENCY_INSTALL_FAILED" >> "$GITHUB_OUTPUT"; exit 1; }
+              yarn build
+            elif [ -f package-lock.json ]; then
+              NPM_INSTALL_LOG="$RUNNER_TEMP/randseed-npm-install.log"
+              if npm ci 2>&1 | tee "$NPM_INSTALL_LOG"; then
+                :
+              else
+                node --input-type=module <<'NODE'
+                import { appendFileSync, readFileSync } from 'node:fs';
+
+                const log = readFileSync(`${process.env.RUNNER_TEMP}/randseed-npm-install.log`, 'utf8');
+                const output = process.env.GITHUB_OUTPUT;
+                let failureClass = 'DEPENDENCY_INSTALL_FAILED';
+                const sdkVersionSpec = '(?:[~^=]?[0-9][0-9A-Za-z.+-]{0,62}|[0-9][0-9A-Za-z.+-]{0,63})';
+                const sdkMismatch = log.match(new RegExp(
+                  `Invalid:\\s*lock file['’]s\\s+@randseed/game-sdk@(${sdkVersionSpec})\\s+does not satisfy\\s+@randseed/game-sdk@(${sdkVersionSpec})`,
+                  'i',
+                ));
+                if (sdkMismatch) {
+                  failureClass = 'NPM_SDK_VERSION_MISMATCH';
+                  appendFileSync(output, `sdk_locked_version=${sdkMismatch[1]}\n`);
+                  appendFileSync(output, `sdk_requested_version=${sdkMismatch[2]}\n`);
+                } else if (/(?:`npm ci`|npm ci) can only install packages when your package\.json and package-lock\.json/i.test(log)) {
+                  failureClass = 'NPM_LOCKFILE_OUT_OF_SYNC';
+                }
+                appendFileSync(output, `failure_class=${failureClass}\n`);
+          NODE
+                exit 1
+              fi
+              npm run build
+            else
+              npm install || { echo "failure_class=DEPENDENCY_INSTALL_FAILED" >> "$GITHUB_OUTPUT"; exit 1; } || { echo "failure_class=DEPENDENCY_INSTALL_FAILED" >> "$GITHUB_OUTPUT"; exit 1; }
+              npm run build
+            fi
+          elif [ -f "$BUILD_DIR/index.html" ]; then
+            echo "Using existing static output in $BUILD_DIR"
+          elif [ -f index.html ]; then
+            node <<'NODE'
+            const fs = require('fs');
+            const path = require('path');
+
+            const repositoryRoot = process.cwd();
+            const buildDirectory = path.resolve(process.env.BUILD_DIR || 'dist');
+            const relativeBuildDirectory = path.relative(repositoryRoot, buildDirectory);
+            if (!relativeBuildDirectory || relativeBuildDirectory === '..' || relativeBuildDirectory.startsWith(`..${path.sep}`) || path.isAbsolute(relativeBuildDirectory)) {
+              console.error('Static build directory must be a subdirectory of the repository');
+              process.exit(1);
+            }
+            const staticExtensions = new Set([
+              '.aac', '.avif', '.basis', '.bin', '.bmp', '.css', '.csv',
+              '.data', '.dds', '.eot', '.fbx', '.gif', '.glb', '.gltf',
+              '.htm', '.html', '.ico', '.jpeg', '.jpg', '.js', '.json',
+              '.ktx', '.ktx2', '.m4a', '.mid', '.midi', '.mp3', '.mp4',
+              '.mtl', '.obj', '.ogg', '.ogv', '.otf', '.pck', '.png',
+              '.svg', '.ttf', '.txt', '.unityweb', '.wasm', '.wav',
+              '.webm', '.webmanifest', '.webp', '.woff', '.woff2', '.xml',
+            ]);
+            let copiedFiles = 0;
+
+            function copyStaticFiles(directory, relativeDirectory = '') {
+              for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+                if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+                const relativePath = path.join(relativeDirectory, entry.name);
+                if (relativePath === relativeBuildDirectory || relativePath.startsWith(`${relativeBuildDirectory}${path.sep}`)) continue;
+                const sourcePath = path.join(directory, entry.name);
+                if (entry.isDirectory()) {
+                  copyStaticFiles(sourcePath, relativePath);
+                } else if (entry.isFile() && staticExtensions.has(path.extname(entry.name).toLowerCase())) {
+                  const outputPath = path.join(buildDirectory, relativePath);
+                  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+                  fs.copyFileSync(sourcePath, outputPath);
+                  copiedFiles += 1;
+                }
+              }
+            }
+
+            fs.mkdirSync(buildDirectory, { recursive: true });
+            copyStaticFiles(repositoryRoot);
+            if (!fs.existsSync(path.join(buildDirectory, 'index.html'))) {
+              console.error('Static output staging failed: root index.html was not copied');
+              process.exit(1);
+            }
+            console.log(`Staged ${copiedFiles} static browser files in ${process.env.BUILD_DIR}`);
+          NODE
+          else
+            echo "No package.json build project or root index.html found" >&2
+            exit 1
+          fi
+
+      - name: Inject canonical Game ID into browser build
+        id: inject_game_id
+        shell: bash
+        env:
+          BUILD_DIR: ${{ steps.detect_mode.outputs.frontend_build_dir }}
+          GAME_ID: ${{ inputs.game_id }}
+        run: |
+          set -Eeuo pipefail
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          import { resolve, relative, sep, isAbsolute, join } from 'node:path';
+
+          const gameId = process.env.GAME_ID ?? '';
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(gameId)) {
+            throw new Error('Invalid RandSeed game identifier');
+          }
+          const buildDirectory = resolve(process.env.BUILD_DIR || 'dist');
+          const relativeBuildDirectory = relative(process.cwd(), buildDirectory);
+          if (!relativeBuildDirectory || relativeBuildDirectory === '..'
+            || relativeBuildDirectory.startsWith(`..${sep}`) || isAbsolute(relativeBuildDirectory)) {
+            throw new Error('Frontend build directory must be a repository subdirectory');
+          }
+          const indexPath = join(buildDirectory, 'index.html');
+          const metadata = `\n    <meta name="randseed-game-id" content="${gameId}">`;
+          const html = readFileSync(indexPath, 'utf8');
+          if (/<meta\s+name=["']randseed-game-id["']/i.test(html)) {
+            throw new Error('The reserved randseed-game-id metadata must not be supplied by game source');
+          }
+          const head = html.match(/<head\b[^>]*>/i)?.[0];
+          if (!head) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'failure_code=INDEX_HTML_HEAD_REQUIRED\n');
+            console.error('::error::The built index.html must contain a <head> element so RandSeed can add SEO metadata. Add a <head> section to the root index.html and deploy again.');
+            process.exit(1);
+          }
+          let updatedHtml;
+          updatedHtml = html.replace(head, `${head}${metadata}`);
+          writeFileSync(indexPath, updatedHtml);
+          console.log('Injected the canonical RandSeed Game ID into the browser build');
+          NODE
+
+      # Step 6: Build the fixed-runtime R2 code package
+      - name: Build backend runtime code package
+        id: build_package
+        if: steps.detect_mode.outputs.is_fullstack == 'true'
+        shell: bash
+        env:
+          BACKEND_RUNTIME: ${{ steps.detect_mode.outputs.backend_runtime }}
+          BACKEND_ENTRYPOINT: ${{ steps.detect_mode.outputs.backend_entrypoint }}
+          BACKEND_PORT: ${{ steps.detect_mode.outputs.backend_port }}
+        run: |
+          set -Eeuo pipefail
+          if [ -f package.json ] && node -e "const p=require('./package.json');process.exit(p.scripts&&p.scripts['build:backend-bundle']?0:1)"; then
+            npm run build:backend-bundle
+          elif [ -f Cargo.toml ] && [[ "$BACKEND_RUNTIME" == "rust" || "$BACKEND_RUNTIME" == "native" ]]; then
+            cargo build --release --bin "$(basename "$BACKEND_ENTRYPOINT")"
+          fi
+          if [ ! -f /tmp/randseed-backend-package.tar.gz ]; then
+            STAGE_DIR="/tmp/randseed-pkg-stage"
+            rm -rf "$STAGE_DIR" && mkdir -p "$STAGE_DIR"
+            for candidate in "$BACKEND_ENTRYPOINT" "build/$BACKEND_ENTRYPOINT" "dist/$BACKEND_ENTRYPOINT" "target/release/$BACKEND_ENTRYPOINT" "target/release/$(basename "$BACKEND_ENTRYPOINT")"; do
+              if [ -f "$candidate" ]; then
+                mkdir -p "$STAGE_DIR/$(dirname "$BACKEND_ENTRYPOINT")"
+                cp "$candidate" "$STAGE_DIR/$BACKEND_ENTRYPOINT"
+                break
+              fi
+            done
+            test -f "$STAGE_DIR/$BACKEND_ENTRYPOINT"
+            node -e "require('fs').writeFileSync('$STAGE_DIR/manifest.json',JSON.stringify({runtime:process.env.BACKEND_RUNTIME,entrypoint:process.env.BACKEND_ENTRYPOINT,port:Number(process.env.BACKEND_PORT||8080),healthCheckPath:'/health'}))"
+            tar -czf /tmp/randseed-backend-package.tar.gz -C "$STAGE_DIR" .
+          fi
+
+      - name: Set up Python for package validation
+        id: package_validator_python
+        if: steps.detect_mode.outputs.is_fullstack == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Validate backend runtime code package
+        id: validate_package
+        if: steps.detect_mode.outputs.is_fullstack == 'true'
+        shell: bash
+        env:
+          BACKEND_RUNTIME: ${{ steps.detect_mode.outputs.backend_runtime }}
+          BACKEND_ENTRYPOINT: ${{ steps.detect_mode.outputs.backend_entrypoint }}
+          BACKEND_PORT: ${{ steps.detect_mode.outputs.backend_port }}
+          ARCHIVE_PATH: /tmp/randseed-backend-package.tar.gz
+        run: |
+          set -Eeuo pipefail
+          python3 - "$ARCHIVE_PATH" "$BACKEND_RUNTIME" "$BACKEND_ENTRYPOINT" "$BACKEND_PORT" <<'PY'
+          #!/usr/bin/env python3
+          import argparse
+          import gzip
+          import json
+          import os
+          import re
+          import stat
+          import sys
+          import tarfile
+          import tempfile
+          from pathlib import Path
+          
+          MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+          MAX_TAR_BYTES = 1024 * 1024 * 1024
+          MAX_PACKAGE_BYTES = 512 * 1024 * 1024
+          MAX_MEMBERS = 20_000
+          MAX_MANIFEST_BYTES = 1024 * 1024
+          RUNTIMES = {
+              "native": {"native", "rust", "go", "golang", "cpp", "c++", "c", "zig"},
+              "nodejs-22": {"node", "nodejs", "nodejs-22", "node-22", "node22"},
+              "nodejs-24": {"nodejs-24", "node-24", "node24"},
+              "dotnet-8": {"dotnet", "dotnet-8", "dotnet8", "csharp", "c#"},
+          }
+          ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+          
+          
+          class PackageError(Exception):
+              pass
+          
+          
+          def canonical_runtime(value):
+              if not isinstance(value, str):
+                  return None
+              normalized = value.strip().lower()
+              return next((runtime for runtime, aliases in RUNTIMES.items() if normalized in aliases), None)
+          
+          
+          def normalize_member_path(name, is_directory):
+              if not isinstance(name, str) or not name or name.startswith("/") or "\\" in name:
+                  raise PackageError("Package contains an absolute or invalid archive path")
+              if any(ord(char) < 32 or ord(char) == 127 for char in name):
+                  raise PackageError("Package contains a control character in an archive path")
+              while name.startswith("./"):
+                  name = name[2:]
+              if name in ("", "."):
+                  if is_directory:
+                      return ""
+                  raise PackageError("Package contains an empty file path")
+              if is_directory and name.endswith("/"):
+                  name = name[:-1]
+              parts = name.split("/")
+              if any(part in ("", ".", "..") or ":" in part for part in parts):
+                  raise PackageError("Package contains an unsafe archive path")
+              return "/".join(parts)
+          
+          
+          def json_without_duplicate_keys(pairs):
+              result = {}
+              for key, value in pairs:
+                  if key in result:
+                      raise PackageError("Package manifest contains a duplicate JSON key")
+                  result[key] = value
+              return result
+          
+          
+          def validate_manifest(raw, files, expected_runtime, expected_entrypoint, expected_port):
+              try:
+                  manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=json_without_duplicate_keys)
+              except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                  raise PackageError("Package root manifest.json must contain valid UTF-8 JSON") from error
+              if not isinstance(manifest, dict):
+                  raise PackageError("Package root manifest.json must contain a JSON object")
+              runtime = canonical_runtime(manifest.get("runtime"))
+              if runtime is None or runtime != canonical_runtime(expected_runtime):
+                  raise PackageError("Package manifest runtime must match randseed.fullstack.json")
+              entrypoint = manifest.get("entrypoint")
+              if not isinstance(entrypoint, str):
+                  raise PackageError("Package manifest entrypoint must be a relative file path")
+              if normalize_member_path(entrypoint, False) != entrypoint or entrypoint == "manifest.json":
+                  raise PackageError("Package manifest entrypoint must be a safe relative file path")
+              if expected_entrypoint not in (None, "-") and entrypoint != expected_entrypoint:
+                  raise PackageError("Package manifest entrypoint must match randseed.fullstack.json")
+              port = manifest.get("port")
+              if type(port) is not int or port != expected_port or port != 8080:
+                  raise PackageError("Package manifest port must match randseed.fullstack.json and use port 8080")
+              health_path = manifest.get("healthCheckPath", "/health")
+              if health_path != "/health":
+                  raise PackageError("Package manifest healthCheckPath must be /health")
+              args = manifest.get("args", [])
+              if not isinstance(args, list) or any(not isinstance(value, str) for value in args):
+                  raise PackageError("Package manifest args must be an array of strings")
+              env = manifest.get("env", {})
+              if not isinstance(env, dict) or any(
+                  not isinstance(key, str) or ENV_KEY.fullmatch(key) is None or not isinstance(value, str)
+                  for key, value in env.items()
+              ):
+                  raise PackageError("Package manifest env must contain valid string values")
+              if files.get("manifest.json") != "file" or files.get(entrypoint) != "file":
+                  raise PackageError("Package manifest and configured entrypoint must be regular files")
+              return manifest
+          
+          
+          def validate_and_extract(archive_path, expected_runtime, expected_entrypoint, expected_port, destination=None):
+              archive_path = Path(archive_path)
+              try:
+                  archive_stat = archive_path.lstat()
+              except OSError as error:
+                  raise PackageError("Backend code package is unavailable") from error
+              if not stat.S_ISREG(archive_stat.st_mode) or archive_stat.st_size <= 0 or archive_stat.st_size > MAX_ARCHIVE_BYTES:
+                  raise PackageError("Backend code package size or file type is invalid")
+          
+              with tempfile.TemporaryFile() as tar_stream:
+                  expanded_size = 0
+                  try:
+                      with gzip.open(archive_path, "rb") as source:
+                          while True:
+                              chunk = source.read(1024 * 1024)
+                              if not chunk:
+                                  break
+                              expanded_size += len(chunk)
+                              if expanded_size > MAX_TAR_BYTES:
+                                  raise PackageError("Expanded backend code package exceeds the size limit")
+                              tar_stream.write(chunk)
+                  except (OSError, EOFError) as error:
+                      raise PackageError("Backend code package is not a valid gzip archive") from error
+          
+                  tar_stream.seek(0)
+                  try:
+                      with tarfile.open(fileobj=tar_stream, mode="r:") as package:
+                          members = []
+                          seen = {}
+                          required_directories = set()
+                          total_size = 0
+                          manifest_member = None
+                          for member in package:
+                              if len(members) >= MAX_MEMBERS:
+                                  raise PackageError("Backend code package contains too many files")
+                              is_directory = member.type == tarfile.DIRTYPE
+                              if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
+                                  raise PackageError("Backend code packages cannot contain symbolic links, hard links, or special files")
+                              name = normalize_member_path(member.name, is_directory)
+                              if name == "":
+                                  continue
+                              if name in seen:
+                                  raise PackageError("Backend code package contains duplicate archive paths")
+                              parts = name.split("/")
+                              for index in range(1, len(parts)):
+                                  parent = "/".join(parts[:index])
+                                  required_directories.add(parent)
+                                  if seen.get(parent) == "file":
+                                      raise PackageError("Backend code package places a file inside another file")
+                              kind = "directory" if is_directory else "file"
+                              if not is_directory and name in required_directories:
+                                  raise PackageError("Backend code package file conflicts with a directory")
+                              if member.size < 0 or (is_directory and member.size != 0):
+                                  raise PackageError("Backend code package contains invalid member sizes")
+                              if not is_directory:
+                                  total_size += member.size
+                                  if total_size > MAX_PACKAGE_BYTES:
+                                      raise PackageError("Expanded backend code package exceeds the size limit")
+                                  if name == "manifest.json":
+                                      if member.size > MAX_MANIFEST_BYTES:
+                                          raise PackageError("Package manifest.json exceeds the size limit")
+                                      manifest_member = member
+                              seen[name] = kind
+                              members.append((member, name, kind))
+                          if manifest_member is None:
+                              raise PackageError("Backend code package must contain a root manifest.json")
+                          manifest_stream = package.extractfile(manifest_member)
+                          if manifest_stream is None:
+                              raise PackageError("Backend code package manifest.json is unreadable")
+                          manifest = validate_manifest(
+                              manifest_stream.read(MAX_MANIFEST_BYTES + 1),
+                              seen,
+                              expected_runtime,
+                              expected_entrypoint,
+                              expected_port,
+                          )
+                          if manifest_member.size > MAX_MANIFEST_BYTES:
+                              raise PackageError("Package manifest.json exceeds the size limit")
+                          if destination is not None:
+                              extract_members(package, members, destination)
+                          return manifest
+                  except (tarfile.TarError, OSError) as error:
+                      if isinstance(error, PackageError):
+                          raise
+                      raise PackageError("Backend code package is not a valid tar archive") from error
+          
+          
+          def extract_members(package, members, destination):
+              destination = Path(destination)
+              try:
+                  destination_stat = destination.lstat()
+              except FileNotFoundError:
+                  destination.mkdir(mode=0o755, parents=True)
+                  destination_stat = destination.lstat()
+              if not stat.S_ISDIR(destination_stat.st_mode):
+                  raise PackageError("Package extraction destination must be a real directory")
+              if next(destination.iterdir(), None) is not None:
+                  raise PackageError("Package extraction destination must be empty")
+          
+              root_fd = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+              try:
+                  for member, name, kind in members:
+                      parts = name.split("/")
+                      parent_fd = os.dup(root_fd)
+                      try:
+                          for component in parts[:-1]:
+                              try:
+                                  os.mkdir(component, 0o755, dir_fd=parent_fd)
+                              except FileExistsError:
+                                  pass
+                              next_fd = os.open(
+                                  component,
+                                  os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                  dir_fd=parent_fd,
+                              )
+                              os.close(parent_fd)
+                              parent_fd = next_fd
+                          leaf = parts[-1]
+                          if kind == "directory":
+                              try:
+                                  os.mkdir(leaf, 0o755, dir_fd=parent_fd)
+                              except FileExistsError:
+                                  directory_fd = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                                  os.close(directory_fd)
+                              continue
+                          output_fd = os.open(
+                              leaf,
+                              os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                              0o600,
+                              dir_fd=parent_fd,
+                          )
+                          source = package.extractfile(member)
+                          if source is None:
+                              os.close(output_fd)
+                              raise PackageError("Backend code package contains an unreadable file")
+                          written = 0
+                          try:
+                              with os.fdopen(output_fd, "wb", closefd=True) as output:
+                                  while True:
+                                      chunk = source.read(1024 * 1024)
+                                      if not chunk:
+                                          break
+                                      written += len(chunk)
+                                      if written > member.size:
+                                          raise PackageError("Backend code package member exceeded its declared size")
+                                      output.write(chunk)
+                                  if written != member.size:
+                                      raise PackageError("Backend code package member did not match its declared size")
+                                  output.flush()
+                                  os.fchmod(output.fileno(), 0o755 if member.mode & 0o111 else 0o644)
+                          finally:
+                              source.close()
+                      finally:
+                          os.close(parent_fd)
+              finally:
+                  os.close(root_fd)
+          
+          
+          def main(argv=None):
+              parser = argparse.ArgumentParser(description="Validate and safely extract a RandSeed fixed-runtime code package.")
+              parser.add_argument("archive")
+              parser.add_argument("runtime")
+              parser.add_argument("entrypoint")
+              parser.add_argument("port", type=int)
+              parser.add_argument("--destination")
+              args = parser.parse_args(argv)
+              try:
+                  validate_and_extract(args.archive, args.runtime, args.entrypoint, args.port, args.destination)
+              except (PackageError, OSError) as error:
+                  print(f"Fixed-runtime package rejected: {error}", file=sys.stderr)
+                  return 1
+              return 0
+          
+          
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          
+          PY
+
+      # Step 8: Calculate code package SHA-256 and R2 addressing metadata
+      - name: Prepare fixed-runtime package metadata
+        id: prep_image
+        if: steps.detect_mode.outputs.is_fullstack == 'true'
+        shell: bash
+        env:
+          GAME_ID: ${{ inputs.game_id }}
+          DEPLOYMENT_ENVIRONMENT: ${{ inputs.deployment_environment }}
+          ARCHIVE_PATH: /tmp/randseed-backend-package.tar.gz
+        run: |
+          set -Eeuo pipefail
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { createReadStream, appendFileSync, statSync } from 'node:fs';
+
+          const archivePath = process.env.ARCHIVE_PATH;
+          const gameId = process.env.GAME_ID;
+          const deploymentEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(gameId || '')) {
+            console.error('Invalid RandSeed game identifier');
+            process.exit(1);
+          }
+          if (!['dev', 'test', 'production'].includes(deploymentEnvironment || '')) {
+            console.error('Invalid RandSeed deployment environment');
+            process.exit(1);
+          }
+          const stat = statSync(archivePath);
+          if (!stat.isFile() || stat.size <= 0 || stat.size > 512 * 1024 * 1024) {
+            console.error(`Backend code package size (${stat.size} bytes) is out of allowed bounds`);
+            process.exit(1);
+          }
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(archivePath)) {
+            hash.update(chunk);
+          }
+          const sha256 = hash.digest('hex');
+          const imageUri = `r2://runtime-packages/${gameId}/sha256-${sha256}.tar.gz`;
+          appendFileSync(process.env.GITHUB_OUTPUT, `archive_path=${archivePath}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `archive_sha256=${sha256}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `archive_size=${stat.size}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, 'archive_kind=package\n');
+          appendFileSync(process.env.GITHUB_OUTPUT, `image_uri=${imageUri}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `image_digest=sha256:${sha256}\n`);
+          console.log(`Prepared backend code package: ${imageUri} (${stat.size} bytes)`);
+          NODE
+
+      # Step 9: Report build failures
+      - name: Report build failure
+        if: failure()
+        env:
+          RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
+          OIDC_AUDIENCE: ${{ steps.target_environment.outputs.oidc_audience }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          DETECT_MODE_OUTCOME: ${{ steps.detect_mode.outcome }}
+          PACKAGE_BUILD_OUTCOME: ${{ steps.build_package.outcome }}
+          PACKAGE_VALIDATION_OUTCOME: ${{ steps.validate_package.outcome }}
+          PACKAGE_VALIDATOR_SETUP_OUTCOME: ${{ steps.package_validator_python.outcome }}
+          INSTALL_FAILURE_CLASS: ${{ steps.install_build.outputs.failure_class || '' }}
+          SDK_LOCKED_VERSION: ${{ steps.install_build.outputs.sdk_locked_version || '' }}
+          SDK_REQUESTED_VERSION: ${{ steps.install_build.outputs.sdk_requested_version || '' }}
+          FAILURE_CODE: ${{ steps.inject_game_id.outputs.failure_code }}
+        run: |
+          set -Eeuo pipefail
+          OIDC_TOKEN=$(node --input-type=module <<'NODE'
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          const audience = process.env.OIDC_AUDIENCE;
+          if (!requestUrl || !requestToken || !audience) { console.error('GitHub Actions OIDC environment variables are missing'); process.exit(1); }
+          const url = new URL(requestUrl);
+          url.searchParams.set('audience', audience);
+          const response = await fetch(url, { headers: { Accept: 'application/json', Authorization: `bearer ${requestToken}` } });
+          const body = await response.text();
+          if (!response.ok) { console.error(`RandSeed build failure callback token request failed (${response.status})`); process.exit(1); }
+          let payload;
+          try { payload = JSON.parse(body); } catch { console.error('GitHub OIDC token endpoint returned invalid JSON'); process.exit(1); }
+          if (typeof payload.value !== 'string' || payload.value.length === 0) { console.error('GitHub OIDC token endpoint returned no token'); process.exit(1); }
+          process.stdout.write(payload.value);
+          NODE
+          )
+          echo "::add-mask::$OIDC_TOKEN"
+          ERROR_CODE=BUILD_FAILED
+          if [[ "$DETECT_MODE_OUTCOME" == failure ]]; then
+            ERROR_CODE=BACKEND_RUNTIME_CONFIG_INVALID
+          elif [[ "$PACKAGE_BUILD_OUTCOME" == failure ]]; then
+            ERROR_CODE=BACKEND_PACKAGE_BUILD_FAILED
+          elif [[ "$PACKAGE_VALIDATION_OUTCOME" == failure || "$PACKAGE_VALIDATOR_SETUP_OUTCOME" == failure ]]; then
+            ERROR_CODE=BACKEND_PACKAGE_VALIDATION_FAILED
+          elif [[ "$INSTALL_FAILURE_CLASS" == NPM_SDK_VERSION_MISMATCH ]]; then
+            ERROR_CODE=NPM_SDK_VERSION_MISMATCH
+          elif [[ "$INSTALL_FAILURE_CLASS" == NPM_LOCKFILE_OUT_OF_SYNC ]]; then
+            ERROR_CODE=NPM_LOCKFILE_OUT_OF_SYNC
+          elif [[ "$INSTALL_FAILURE_CLASS" == DEPENDENCY_INSTALL_FAILED ]]; then
+            ERROR_CODE=DEPENDENCY_INSTALL_FAILED
+          elif [[ -n "$FAILURE_CODE" ]]; then
+            ERROR_CODE="$FAILURE_CODE"
+          fi
+          ERROR_CODE="$ERROR_CODE" SDK_LOCKED_VERSION="$SDK_LOCKED_VERSION" SDK_REQUESTED_VERSION="$SDK_REQUESTED_VERSION" node <<'NODE'
+          const fs = require('node:fs');
+          const payload = { error_code: process.env.ERROR_CODE };
+          const safeVersion = value => /^(?:[~^=]?[0-9][0-9A-Za-z.+-]{0,62}|[0-9][0-9A-Za-z.+-]{0,63})$/.test(value || '');
+          if (payload.error_code === 'NPM_SDK_VERSION_MISMATCH'
+            && safeVersion(process.env.SDK_LOCKED_VERSION)
+            && safeVersion(process.env.SDK_REQUESTED_VERSION)) {
+            payload.sdk_locked_version = process.env.SDK_LOCKED_VERSION;
+            payload.sdk_requested_version = process.env.SDK_REQUESTED_VERSION;
+          }
+          fs.writeFileSync('/tmp/randseed-build-failure-request.json', JSON.stringify(payload));
+          NODE
+
+          HTTP_STATUS=$(curl -sS -o /tmp/randseed-build-failure-response -w '%{http_code}' -X POST "$RANDSEED_API_URL/api/deployments/$DEPLOYMENT_ID/build-failed" -H "Authorization: Bearer $OIDC_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/randseed-build-failure-request.json)
+          if [[ "$HTTP_STATUS" -lt 200 || "$HTTP_STATUS" -ge 300 ]]; then
+            echo "RandSeed build failure callback failed ($HTTP_STATUS)" >&2
+            exit 1
+          fi
+
+      # Step 10: Create a hash manifest for frontend build artifacts
+      - name: Create manifest
+        id: create_manifest
+        env:
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          BUILD_DIR: ${{ steps.detect_mode.outputs.frontend_build_dir }}
+        run: |
+          set -Eeuo pipefail
+          node <<'NODE' > /tmp/randseed-manifest.json
+          const fs = require('fs'), path = require('path'), crypto = require('crypto');
+          const root = process.env.BUILD_DIR;
+          if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) { console.error(`Build directory does not exist: ${root}`); process.exit(1); }
+          const files = [];
+          function walk(dir) { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walk(full); else { const relative = path.relative(root, full).split(path.sep).join('/'); const bytes = fs.readFileSync(full); files.push({ path: relative, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length }); } } }
+          walk(root); files.sort((a, b) => a.path.localeCompare(b.path));
+          const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+          const manifest = { deployment_id: process.env.DEPLOYMENT_ID, commit_sha: process.env.COMMIT_SHA, root, files, total_bytes: totalBytes };
+          const definitionPath = path.resolve('randseed.game-definition.json');
+          if (fs.existsSync(definitionPath)) {
+            const stat = fs.lstatSync(definitionPath);
+            if (!stat.isFile() || stat.isSymbolicLink()) { console.error('Game definition must be a regular JSON file'); process.exit(1); }
+            if (stat.size > 512 * 1024) { console.error('Game definition file exceeds the 512 KiB limit'); process.exit(1); }
+            let definition;
+            try { definition = JSON.parse(fs.readFileSync(definitionPath, 'utf8')); }
+            catch { console.error('randseed.game-definition.json must contain valid JSON'); process.exit(1); }
+            if (!definition || typeof definition !== 'object' || Array.isArray(definition)) { console.error('Game definition must be a JSON object'); process.exit(1); }
+            if (Buffer.byteLength(JSON.stringify(definition), 'utf8') > 512 * 1024) { console.error('Game definition exceeds the 512 KiB limit'); process.exit(1); }
+            manifest.game_definition = definition;
+          }
+          console.error(`RandSeed artifact manifest: ${files.length} files, ${totalBytes} bytes`);
+          console.log(JSON.stringify(manifest));
+          NODE
+          CAS_HASH=$(node -e "const fs=require('fs'),crypto=require('crypto');const m=fs.readFileSync('/tmp/randseed-manifest.json');console.log(crypto.createHash('sha256').update(m).digest('hex'))")
+          printf 'cas_hash=%s\n' "$CAS_HASH" >> "$GITHUB_OUTPUT"
+
+      # Step 11: Validate browser assets and scan for shell escapes before upload
+      - name: Validate browser runtime artifact
+        env:
+          BUILD_DIR: ${{ steps.detect_mode.outputs.frontend_build_dir }}
+        run: |
+          set -Eeuo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const root = path.resolve(process.env.BUILD_DIR);
+          const maxFiles = 2000;
+          const maxBytes = 100 * 1024 * 1024;
+          const rejectedExtensions = new Set([
+            '.bash', '.bat', '.cgi', '.cmd', '.dylib', '.dll', '.exe', '.msi',
+            '.php', '.pl', '.ps1', '.py', '.rb', '.sh', '.so', '.toml',
+            '.wrangler', '.yaml', '.yml', '.jsonc',
+          ]);
+          const blockedShellEscapes = ['window.top', 'top.location', 'parent.location', 'window.parent'];
+          function fail(message) {
+            console.error(`RandSeed browser runtime validation failed: ${message}`);
+            console.error('Build a static browser export with a root index.html and browser-loaded assets. Server processes and native binaries are not available at play time.');
+            process.exit(1);
+          }
+          function walk(directory, relativeDirectory = '') {
+            const files = [];
+            for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+              const relativePath = path.posix.join(relativeDirectory, entry.name);
+              const fullPath = path.join(directory, entry.name);
+              if (entry.isDirectory()) {
+                if (entry.name === 'node_modules' || entry.name === '.git') {
+                  fail(`runtime output contains ${relativePath}/; dependency installations and source repositories must not be deployed`);
+                }
+                files.push(...walk(fullPath, relativePath));
+              } else if (entry.isFile()) {
+                const extension = path.extname(entry.name).toLowerCase();
+                if (['.html', '.htm', '.js', '.mjs'].includes(extension)) {
+                  const content = fs.readFileSync(fullPath, 'utf8').toLowerCase();
+                  const blockedPattern = blockedShellEscapes.find(pattern => content.includes(pattern));
+                  if (blockedPattern) {
+                    fail(`${relativePath} contains blocked shell escape pattern "${blockedPattern}"; remove the reference or dependency and rebuild`);
+                  }
+                }
+                files.push({ path: relativePath, size: fs.statSync(fullPath).size });
+              }
+            }
+            return files;
+          }
+          if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) fail(`build directory does not exist: ${root}`);
+          const files = walk(root);
+          if (!files.some((file) => file.path === 'index.html')) fail(`build directory ${root} does not contain a root index.html`);
+          if (files.length === 0) fail('build directory is empty');
+          if (files.length >= maxFiles) fail(`build output contains ${files.length} files; the platform limit is ${maxFiles - 1}`);
+          const rejected = files.find((file) => rejectedExtensions.has(path.extname(file.path).toLowerCase()));
+          if (rejected) fail(`unsupported server-side or native file ${rejected.path}; upload the engine browser/WebGL/WebAssembly export instead`);
+          const totalBytes = files.reduce((total, file) => total + file.size, 0);
+          if (totalBytes > maxBytes) fail(`build output is ${totalBytes} bytes; the artifact limit is ${maxBytes} bytes`);
+          console.log(`RandSeed browser runtime validation passed: ${files.length} files, ${totalBytes} bytes, root ${root}`);
+          NODE
+
+      - name: Generate SDK adoption report
+        id: sdk_adoption_report
+        continue-on-error: true
+        env:
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          GAME_ID: ${{ inputs.game_id }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          IS_FULLSTACK: ${{ steps.detect_mode.outputs.is_fullstack }}
+          BUILD_DIR: ${{ steps.detect_mode.outputs.frontend_build_dir }}
+          SDK_REPORT_PATH: /tmp/randseed-sdk-adoption-report.json
+        run: |
+          set -Eeuo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const sourceExtensions = new Set(['.cjs', '.html', '.htm', '.js', '.jsx', '.mjs', '.mts', '.rs', '.ts', '.tsx']);
+          const excludedDirectories = new Set([
+            '.git', '.next', '.nuxt', '.turbo', 'build', 'coverage', 'dist', 'docs',
+            'examples', 'fixtures', 'node_modules', 'target', 'test', 'tests',
+            'vendor', '__tests__',
+          ]);
+          let scanIncomplete = false;
+          const definitions = [
+            { id: 'browser.runtime_client', label: 'RuntimeClient integration', scope: 'browser', pattern: /\bRuntimeClient\b/ },
+            { id: 'browser.runtime_handshake', label: 'Runtime protocol handshake', scope: 'browser', detect: files => {
+              for (const file of files) {
+                const names = [...file.content.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*new\s+RuntimeClient\s*\(/g)].map(match => match[1]);
+                if (names.some(name => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\.\\s*connect\\s*\\(`).test(file.content))) {
+                  return [file.path];
+                }
+              }
+              return [];
+            } },
+            { id: 'browser.game_ready', label: 'Game Ready signal', scope: 'browser', pattern: /\.markReady\s*\(/ },
+            { id: 'browser.viewport', label: 'Runtime viewport', scope: 'browser', pattern: /\bsetViewport\s*\(|\bviewport\s*:/ },
+            { id: 'browser.host_capabilities', label: 'Host state, sound, or navigation', scope: 'browser', pattern: /\bgetCapabilities\s*\(|\bonStateChanged\s*\(|\bruntime\.getState\b|\bsound\.setMuted\b|\bnavigation\.goHome\b/ },
+            { id: 'browser.save_read', label: 'Cloud save read', scope: 'browser', pattern: /\.getProgress\s*\(/ },
+            { id: 'browser.save_write_sync', label: 'Cloud save write and sync', scope: 'browser', pattern: /\.saveProgress\s*\(|\.onSyncStatusChanged\s*\(|\.flush\s*\(/ },
+            { id: 'browser.room_client', label: 'RoomClient connection', scope: 'room', pattern: /\bRoomClient\b|\bnew\s+RoomClient\s*\(/ },
+            { id: 'browser.room_snapshot', label: 'Room snapshot validation', scope: 'room', pattern: /\breadRoomSnapshotState\s*\(|\bonSnapshot\s*:/ },
+            { id: 'browser.room_actions', label: 'Room input and lifecycle', scope: 'room', pattern: /\.sendInput\s*\(|\.sendSocketInput\s*\(|\.readyForNextMatch\s*\(/ },
+            { id: 'server.lifecycle', label: 'Server SDK manifest and lifecycle', scope: 'server', pattern: /\bGameServer\b|\bcreateGameServer\s*\(|\brun_game_server\s*\(|\bcreate_game_router\s*\(/ },
+            { id: 'server.results_agent_views', label: 'Server Result Units or Agent player views', scope: 'server', pattern: /\bresultDefinition\b|\bresult_definition\b|\bresultUnits\b|\bresult_units\b|\bagentPlayerContract\b|\bagent_player_contract\b|\bprojectAgentPlayerView\b|\bproject_agent_player_view\b/ },
+            { id: 'browser.agent_sdk', label: 'Agent SDK protocol in browser artifact', scope: 'agent_artifact', pattern: /randseed-single-player-agent/ },
+          ];
+
+          function collectSources(directory, relativeDirectory = '') {
+            const result = [];
+            for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+              const relativePath = path.posix.join(relativeDirectory, entry.name);
+              const fullPath = path.join(directory, entry.name);
+              if (entry.isDirectory()) {
+                if (!excludedDirectories.has(entry.name)) result.push(...collectSources(fullPath, relativePath));
+                continue;
+              }
+              if (!entry.isFile() || !sourceExtensions.has(path.extname(entry.name).toLowerCase())) continue;
+              if (relativePath.split('/').some(part => excludedDirectories.has(part))) continue;
+              try {
+                if (fs.statSync(fullPath).size > 1024 * 1024) {
+                  scanIncomplete = true;
+                  continue;
+                }
+                result.push({ path: relativePath, content: fs.readFileSync(fullPath, 'utf8') });
+              } catch {
+                scanIncomplete = true;
+              }
+            }
+            return result;
+          }
+
+          let artifactScanIncomplete = false;
+          function collectAgentArtifactFiles() {
+            const root = path.resolve(process.env.BUILD_DIR || '');
+            if (!process.env.BUILD_DIR || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+              artifactScanIncomplete = true;
+              return [];
+            }
+            const result = [];
+            const browserExtensions = new Set(['.cjs', '.html', '.htm', '.js', '.mjs']);
+            function walk(directory) {
+              for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+                const fullPath = path.join(directory, entry.name);
+                if (entry.isDirectory()) {
+                  walk(fullPath);
+                  continue;
+                }
+                if (!entry.isFile() || !browserExtensions.has(path.extname(entry.name).toLowerCase())) continue;
+                const relativePath = path.relative(root, fullPath).split(path.sep).join('/');
+                try {
+                  if (fs.statSync(fullPath).size > 16 * 1024 * 1024) {
+                    artifactScanIncomplete = true;
+                    continue;
+                  }
+                  result.push({ path: relativePath, content: fs.readFileSync(fullPath, 'utf8') });
+                } catch {
+                  artifactScanIncomplete = true;
+                }
+              }
+            }
+            try {
+              walk(root);
+            } catch {
+              artifactScanIncomplete = true;
+            }
+            return result;
+          }
+
+          function makeReport(fullstack, sources, agentArtifactFiles) {
+            const browserFiles = sources.filter(file => /\.(?:cjs|html|htm|js|jsx|mjs|mts|ts|tsx)$/i.test(file.path));
+            const serverFiles = sources.filter(file => /\.(?:cjs|js|mjs|mts|rs|ts|tsx)$/i.test(file.path));
+            const filesByScope = { browser: browserFiles, room: browserFiles, server: serverFiles, agent_artifact: agentArtifactFiles };
+            const items = definitions.map(definition => {
+              if ((definition.scope === 'room' || definition.scope === 'server') && !fullstack) {
+                return { id: definition.id, mark: 'not_applicable', evidence: [] };
+              }
+              const files = filesByScope[definition.scope];
+              if (files.length === 0 && (definition.scope === 'agent_artifact' ? artifactScanIncomplete : scanIncomplete)) {
+                return { id: definition.id, mark: 'not_verifiable', evidence: [] };
+              }
+              if (files.length === 0) return { id: definition.id, mark: 'not_verifiable', evidence: [] };
+              const evidence = definition.detect
+                ? definition.detect(files)
+                : files.filter(file => definition.pattern.test(file.content)).map(file => file.path).slice(0, 3);
+              return {
+                id: definition.id,
+                mark: evidence.length > 0 ? 'detected'
+                  : (definition.scope === 'agent_artifact' ? artifactScanIncomplete : scanIncomplete) ? 'not_verifiable' : 'not_detected',
+                evidence: evidence.slice(0, 3),
+              };
+            });
+            return {
+              schema_version: 1,
+              deployment_id: process.env.DEPLOYMENT_ID,
+              game_id: process.env.GAME_ID,
+              commit_sha: process.env.COMMIT_SHA,
+              items,
+            };
+          }
+
+          try {
+            let fullstack = process.env.IS_FULLSTACK === 'true';
+            const manifestPath = path.resolve('randseed.fullstack.json');
+            if (fullstack && fs.existsSync(manifestPath)) {
+              const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+              fullstack = Boolean(manifest.backend && typeof manifest.backend === 'object');
+            }
+            const report = makeReport(fullstack, collectSources(process.cwd()), collectAgentArtifactFiles());
+            fs.writeFileSync(process.env.SDK_REPORT_PATH || reportPath, JSON.stringify(report));
+            console.log(`SDK adoption report generated: ${report.items.length} checklist items`);
+          } catch (error) {
+            console.error(`SDK adoption scan could not verify source: ${error instanceof Error ? error.message : 'unknown error'}`);
+            artifactScanIncomplete = true;
+            const fallback = makeReport(process.env.IS_FULLSTACK === 'true', [], []);
+            fs.writeFileSync(process.env.SDK_REPORT_PATH || reportPath, JSON.stringify(fallback));
+          }
+          NODE
+
+      # Step 12: Request an R2 CAS incremental upload session
+      - name: Request upload session
+        id: request_upload
+        env:
+          RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
+          OIDC_AUDIENCE: ${{ steps.target_environment.outputs.oidc_audience }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+        run: |
+          set -Eeuo pipefail
+          OIDC_TOKEN=$(node --input-type=module <<'NODE'
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          const audience = process.env.OIDC_AUDIENCE;
+          if (!requestUrl || !requestToken || !audience) {
+            console.error('GitHub Actions OIDC environment variables are missing');
+            process.exit(1);
+          }
+          const url = new URL(requestUrl);
+          url.searchParams.set('audience', audience);
+          const response = await fetch(url, {
+            headers: {
+              Accept: 'application/json',
+              Authorization: `bearer ${requestToken}`,
+            },
+          });
+          const body = await response.text();
+          if (!response.ok) {
+            const errorBody = body.replace(/\s+/g, ' ').slice(0, 1000);
+            console.error(`GitHub OIDC token request failed (${response.status} ${response.statusText}): ${errorBody}`);
+            process.exit(1);
+          }
+          let payload;
+          try {
+            payload = JSON.parse(body);
+          } catch {
+            console.error('GitHub OIDC token endpoint returned invalid JSON');
+            process.exit(1);
+          }
+          if (typeof payload.value !== 'string' || payload.value.length === 0) {
+            console.error('GitHub OIDC token endpoint returned no token');
+            process.exit(1);
+          }
+          process.stdout.write(payload.value);
+          NODE
+          )
+          echo "::add-mask::$OIDC_TOKEN"
+          node -e "const fs=require('fs');const m=JSON.parse(fs.readFileSync('/tmp/randseed-manifest.json'));fs.writeFileSync('/tmp/randseed-upload-request.json',JSON.stringify({manifest:m}))"
+          HTTP_STATUS=$(curl -sS -o /tmp/randseed-session.json -w '%{http_code}' -X POST "$RANDSEED_API_URL/api/deployments/$DEPLOYMENT_ID/upload-session" -H "Authorization: Bearer $OIDC_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/randseed-upload-request.json)
+          if [[ "$HTTP_STATUS" -lt 200 || "$HTTP_STATUS" -ge 300 ]]; then
+            node -e "const fs=require('fs');const body=fs.readFileSync('/tmp/randseed-session.json','utf8');let message=body;try { const parsed=JSON.parse(body); message=parsed.code+': '+(parsed.error||parsed.message||body); } catch {} console.error('RandSeed upload session failed ('+process.argv[1]+'): '+message.replace(/\\s+/g,' ').slice(0,1000));process.exit(1)" "$HTTP_STATUS"
+          fi
+          node <<'NODE'
+          const fs = require('fs');
+          const session = JSON.parse(fs.readFileSync('/tmp/randseed-session.json', 'utf8'));
+          if (typeof session.upload_token !== 'string' || typeof session.upload_base_url !== 'string' || !Array.isArray(session.files_to_upload) || session.files_to_upload.some((path) => typeof path !== 'string')) {
+            console.error('RandSeed upload session response is missing upload credentials or its content-addressed file list');
+            process.exit(1);
+          }
+          NODE
+
+      # Step 13: Upload only missing content-addressed files to R2
+      - name: Upload missing content-addressed files
+        env:
+          RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          BUILD_DIR: ${{ steps.detect_mode.outputs.frontend_build_dir }}
+        run: |
+          set -Eeuo pipefail
+          UPLOAD_TOKEN=$(node -e "console.log(require('/tmp/randseed-session.json').upload_token)")
+          UPLOAD_BASE_URL=$(node -e "const { upload_base_url }=require('/tmp/randseed-session.json');console.log(new URL(upload_base_url,process.env.RANDSEED_API_URL).toString().replace(/\\/$/,''))")
+          echo "::add-mask::$UPLOAD_TOKEN"
+          node -e "const fs=require('fs');const m=JSON.parse(fs.readFileSync('/tmp/randseed-manifest.json','utf8'));const s=JSON.parse(fs.readFileSync('/tmp/randseed-session.json','utf8'));const byPath=new Map(m.files.map((f)=>[f.path,f]));for(const filePath of s.files_to_upload){const f=byPath.get(filePath);if(!f){console.error('RandSeed requested an undeclared file: '+filePath);process.exit(1)}console.log(Buffer.from(JSON.stringify([f.path,f.size])).toString('base64'))}" | while IFS= read -r FILE_ROW; do
+            FILE_PATH=$(node -e "console.log(JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'))[0])" "$FILE_ROW")
+            FILE_SIZE=$(node -e "console.log(JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'))[1])" "$FILE_ROW")
+            ENCODED_PATH=$(node -e "console.log(process.argv[1].split('/').map(encodeURIComponent).join('/'))" "$FILE_PATH")
+            HTTP_STATUS=$(curl -sS -o /tmp/randseed-upload-response -w '%{http_code}' -X PUT "$UPLOAD_BASE_URL/$ENCODED_PATH" -H "Authorization: Bearer $UPLOAD_TOKEN" -H "Content-Length: $FILE_SIZE" --data-binary @"$BUILD_DIR/$FILE_PATH")
+            if [[ "$HTTP_STATUS" -lt 200 || "$HTTP_STATUS" -ge 300 ]]; then
+              node -e "const fs=require('fs');const body=fs.readFileSync('/tmp/randseed-upload-response','utf8');console.error('RandSeed artifact upload failed ('+process.argv[2]+', '+process.argv[1]+'): '+body.replace(/\\s+/g,' ').slice(0,1000));process.exit(1)" "$HTTP_STATUS" "$FILE_PATH"
+            fi
+          done
+
+      # Step 14: Stream the fixed-runtime code package to the platform's private R2 in chunks (full-stack only)
+      - name: Upload fixed-runtime backend code package
+        if: steps.detect_mode.outputs.is_fullstack == 'true'
+        shell: bash
+        env:
+          RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          ARCHIVE_PATH: ${{ steps.prep_image.outputs.archive_path }}
+          ARCHIVE_SHA256: ${{ steps.prep_image.outputs.archive_sha256 }}
+          ARCHIVE_SIZE: ${{ steps.prep_image.outputs.archive_size }}
+          ARCHIVE_KIND: ${{ steps.prep_image.outputs.archive_kind }}
+          DEPLOYMENT_ENVIRONMENT: ${{ inputs.deployment_environment }}
+        run: |
+          set -Eeuo pipefail
+          UPLOAD_TOKEN=$(node -e "console.log(require('/tmp/randseed-session.json').upload_token)")
+          echo "::add-mask::$UPLOAD_TOKEN"
+          UPLOAD_TOKEN="$UPLOAD_TOKEN" node --input-type=module <<'NODE'
+          import { closeSync, openSync, readSync } from 'node:fs';
+
+          const apiUrl = process.env.RANDSEED_API_URL.replace(/\/$/, '');
+          const depId = process.env.DEPLOYMENT_ID;
+          const token = process.env.UPLOAD_TOKEN;
+          const archivePath = process.env.ARCHIVE_PATH;
+          const sha256 = process.env.ARCHIVE_SHA256;
+          const size = Number(process.env.ARCHIVE_SIZE);
+          const kind = process.env.ARCHIVE_KIND;
+          if (kind !== 'package') throw new Error('Backend upload must be a fixed-runtime package');
+          const deploymentEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+          if (!['dev', 'test', 'production'].includes(deploymentEnvironment || '')) {
+            throw new Error('Invalid RandSeed deployment environment');
+          }
+          const baseUrl = `${apiUrl}/api/deployments/${encodeURIComponent(depId)}/backend-image`;
+
+          async function requestJson(url, options, attempts = 3) {
+            let lastError = '';
+            for (let attempt = 1; attempt <= attempts; attempt += 1) {
+              try {
+                const res = await fetch(url, { ...options, signal: AbortSignal.timeout(120_000) });
+                const text = await res.text();
+                let parsed = null;
+                try { parsed = JSON.parse(text); } catch {}
+                if (res.ok && parsed && parsed.success === true) {
+                  return parsed.data;
+                }
+                lastError = `${res.status}: ${(parsed && (parsed.code + ': ' + (parsed.error || parsed.message))) || text.slice(0, 500)}`;
+                if (res.status < 500 && res.status !== 429) break;
+              } catch (err) {
+                lastError = err && err.message ? err.message : String(err);
+              }
+              if (attempt < attempts) {
+                await new Promise((r) => setTimeout(r, attempt * 1500));
+              }
+            }
+            throw new Error(`RandSeed backend image upload failed (${lastError})`);
+          }
+
+          const session = await requestJson(`${baseUrl}/session`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sha256, size, kind, deployment_environment: deploymentEnvironment }),
+          });
+
+          if (session.environment !== deploymentEnvironment) {
+            throw new Error('Backend image upload Worker environment does not match the selected deployment environment');
+          }
+          if (session.already_uploaded) {
+            console.log(`Backend code package already exists in R2 (${session.object_key})`);
+            process.exit(0);
+          }
+
+          const partSize = Number(session.part_size) || 16 * 1024 * 1024;
+          const totalParts = Math.ceil(size / partSize);
+          const fd = openSync(archivePath, 'r');
+          const parts = [];
+          try {
+            for (let partNumber = 1; partNumber <= totalParts; partNumber += 1) {
+              const offset = (partNumber - 1) * partSize;
+              const length = Math.min(partSize, size - offset);
+              const buffer = Buffer.allocUnsafe(length);
+              let readOffset = 0;
+              while (readOffset < length) {
+                const bytesRead = readSync(fd, buffer, readOffset, length - readOffset, offset + readOffset);
+                if (bytesRead <= 0) throw new Error('Unexpected EOF reading backend code package');
+                readOffset += bytesRead;
+              }
+              const query = new URLSearchParams({ sha256, part_number: String(partNumber), kind });
+              if (session.mode === 'multipart' && session.upload_id) {
+                query.set('upload_id', session.upload_id);
+              }
+              const uploaded = await requestJson(`${baseUrl}/part?${query.toString()}`, {
+                method: 'PUT',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Content-Type': 'application/octet-stream',
+                  'Content-Length': String(length),
+                },
+                body: buffer,
+              });
+              parts.push({ part_number: partNumber, etag: uploaded.etag });
+              console.log(`Uploaded backend image part ${partNumber}/${totalParts} (${length} bytes)`);
+            }
+          } finally {
+            closeSync(fd);
+          }
+
+          if (session.mode === 'multipart') {
+            await requestJson(`${baseUrl}/complete`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ upload_id: session.upload_id, sha256, size, kind, parts }),
+            });
+          }
+          console.log(`Completed backend code package upload: ${session.image_uri}`);
+          NODE
+          rm -f "$ARCHIVE_PATH"
+
+      # Step 15: Assemble the composite release metadata
+      - name: Assemble composite deployment manifest
+        shell: bash
+        env:
+          IS_FULLSTACK: ${{ steps.detect_mode.outputs.is_fullstack }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          GAME_ID: ${{ inputs.game_id }}
+          FRONTEND_CAS_HASH: ${{ steps.create_manifest.outputs.cas_hash || '' }}
+          BACKEND_IMAGE_URI: ${{ steps.prep_image.outputs.image_uri || '' }}
+          BACKEND_IMAGE_DIGEST: ${{ steps.prep_image.outputs.image_digest || '' }}
+          BACKEND_RUNTIME: ${{ steps.detect_mode.outputs.backend_runtime || '' }}
+          BACKEND_ENTRYPOINT: ${{ steps.detect_mode.outputs.backend_entrypoint || '' }}
+          BACKEND_PORT: ${{ steps.detect_mode.outputs.backend_port || 8080 }}
+          RUNTIME_TIER: ${{ steps.detect_mode.outputs.runtime_tier || 'lite' }}
+          INACTIVITY_TIMEOUT: ${{ steps.detect_mode.outputs.inactivity_timeout || 300 }}
+          ENABLE_INTERNET: ${{ steps.detect_mode.outputs.enable_internet || 'false' }}
+          SDK_REPORT_PATH: /tmp/randseed-sdk-adoption-report.json
+        run: |
+          set -Eeuo pipefail
+          node <<'NODE' > /tmp/randseed-composite-manifest.json
+          const fs = require('fs');
+          const isFullstack = process.env.IS_FULLSTACK === 'true';
+          const frontendManifest = JSON.parse(fs.readFileSync('/tmp/randseed-manifest.json', 'utf8'));
+
+          const payload = {
+            manifest: frontendManifest,
+            ["deployment_id"]: process.env.DEPLOYMENT_ID,
+            ["commit_sha"]: process.env.COMMIT_SHA,
+            ["game_id"]: process.env.GAME_ID,
+            deployment_mode: isFullstack ? 'fullstack' : 'static',
+            frontend: {
+              manifest: frontendManifest,
+              cas_hash: process.env.FRONTEND_CAS_HASH,
+            },
+          };
+
+          try {
+            payload.sdk_adoption_report = JSON.parse(fs.readFileSync(process.env.SDK_REPORT_PATH, 'utf8'));
+          } catch {
+            console.error('SDK adoption report is unavailable; the deployment will continue without a report');
+          }
+
+          if (isFullstack) {
+            const backendConfig = { port: Number(process.env.BACKEND_PORT) };
+            if (process.env.BACKEND_RUNTIME) backendConfig.runtime = process.env.BACKEND_RUNTIME;
+            if (process.env.BACKEND_ENTRYPOINT) backendConfig.entrypoint = process.env.BACKEND_ENTRYPOINT;
+            payload.backend = {
+              image_uri: process.env.BACKEND_IMAGE_URI,
+              image_digest: process.env.BACKEND_IMAGE_DIGEST,
+              platforms: ['linux/amd64'],
+              ...backendConfig,
+              health_check: '/health',
+              wire_protocol_version: '1.0',
+            };
+            payload.fullstack = {
+              version: '1.0.0',
+              image_ref: process.env.BACKEND_IMAGE_URI,
+              image_digest: process.env.BACKEND_IMAGE_DIGEST,
+              config: {
+                backend: backendConfig,
+                runtime: {
+                  tier: process.env.RUNTIME_TIER,
+                  inactivity_timeout_seconds: Number(process.env.INACTIVITY_TIMEOUT),
+                  enable_internet: process.env.ENABLE_INTERNET === 'true',
+                },
+              },
+            };
+            payload.runtime = {
+              tier: process.env.RUNTIME_TIER,
+              inactivity_timeout_seconds: Number(process.env.INACTIVITY_TIMEOUT),
+              enable_internet: process.env.ENABLE_INTERNET === 'true',
+              persistent_table: true,
+            };
+          }
+
+          console.log(JSON.stringify(payload));
+          NODE
+          echo "Composite release metadata assembly is ready"
+
+      # Step 16: Atomically commit release confirmation and advance deployment state (refresh the OIDC token to prevent expiry during long uploads)
+      - name: Verify and publish
+        env:
+          RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
+          OIDC_AUDIENCE: ${{ steps.target_environment.outputs.oidc_audience }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+        run: |
+          set -Eeuo pipefail
+          OIDC_TOKEN=$(node --input-type=module <<'NODE'
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          const audience = process.env.OIDC_AUDIENCE;
+          if (!requestUrl || !requestToken || !audience) { console.error('GitHub Actions OIDC environment variables are missing'); process.exit(1); }
+          const url = new URL(requestUrl);
+          url.searchParams.set('audience', audience);
+          const response = await fetch(url, { headers: { Accept: 'application/json', Authorization: `bearer ${requestToken}` } });
+          const body = await response.text();
+          if (!response.ok) { console.error(`RandSeed completion token request failed (${response.status})`); process.exit(1); }
+          let payload;
+          try { payload = JSON.parse(body); } catch { console.error('GitHub OIDC token endpoint returned invalid JSON'); process.exit(1); }
+          if (typeof payload.value !== 'string' || payload.value.length === 0) { console.error('GitHub OIDC token endpoint returned no token'); process.exit(1); }
+          process.stdout.write(payload.value);
+          NODE
+          )
+          echo "::add-mask::$OIDC_TOKEN"
+          HTTP_STATUS=$(curl -sS -o /tmp/randseed-complete-response -w '%{http_code}' -X POST "$RANDSEED_API_URL/api/deployments/$DEPLOYMENT_ID/upload-complete" -H "Authorization: Bearer $OIDC_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/randseed-composite-manifest.json)
+          if [[ "$HTTP_STATUS" -lt 200 || "$HTTP_STATUS" -ge 300 ]]; then
+            node -e "const fs=require('fs');const body=fs.readFileSync('/tmp/randseed-complete-response','utf8');let message=body;try { const parsed=JSON.parse(body); message=parsed.code+': '+(parsed.error||parsed.message||body); } catch {} console.error('RandSeed deployment completion failed ('+process.argv[1]+'): '+message.replace(/\\s+/g,' ').slice(0,1000));process.exit(1)" "$HTTP_STATUS"
+          fi
+
+      - name: Explain asynchronous container readiness
+        if: steps.detect_mode.outputs.is_fullstack == 'true'
+        run: echo "::notice::Build and upload succeeded. Backend container provisioning continues separately; check Creator Portal for Container Ready before treating this full-stack version as usable."
+
+      # Step 17: Report deployment failures as a fallback
+      - name: Report deployment failure
+        if: failure()
+        env:
+          RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
+          OIDC_AUDIENCE: ${{ steps.target_environment.outputs.oidc_audience }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+        run: |
+          set -Eeuo pipefail
+          OIDC_TOKEN=$(node --input-type=module <<'NODE'
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          const audience = process.env.OIDC_AUDIENCE;
+          if (!requestUrl || !requestToken || !audience) { console.error('GitHub Actions OIDC environment variables are missing'); process.exit(1); }
+          const url = new URL(requestUrl);
+          url.searchParams.set('audience', audience);
+          const response = await fetch(url, { headers: { Accept: 'application/json', Authorization: `bearer ${requestToken}` } });
+          const body = await response.text();
+          if (!response.ok) { console.error(`RandSeed failure callback token request failed (${response.status})`); process.exit(1); }
+          let payload;
+          try { payload = JSON.parse(body); } catch { console.error('GitHub OIDC token endpoint returned invalid JSON'); process.exit(1); }
+          if (typeof payload.value !== 'string' || payload.value.length === 0) { console.error('GitHub OIDC token endpoint returned no token'); process.exit(1); }
+          process.stdout.write(payload.value);
+          NODE
+          )
+          echo "::add-mask::$OIDC_TOKEN"
+          HTTP_STATUS=$(curl -sS -o /tmp/randseed-deployment-failure-response -w '%{http_code}' -X POST "$RANDSEED_API_URL/api/deployments/$DEPLOYMENT_ID/build-failed" -H "Authorization: Bearer $OIDC_TOKEN" -H 'Content-Type: application/json' --data '{"error_code":"DEPLOYMENT_FAILED"}')
+          if [[ "$HTTP_STATUS" -lt 200 || "$HTTP_STATUS" -ge 300 ]]; then
+            echo "RandSeed deployment failure callback failed ($HTTP_STATUS)" >&2
+            exit 1
+          fi
+
+  sdk-update:
+    if: github.event_name == 'repository_dispatch' && github.event.action == 'randseed-sdk-release'
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: randseed-sdk-update-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Prepare SDK update changes
+        id: sdk_update
+        env:
+          SDK_RELEASE_SOURCE: ${{ github.event.client_payload.source }}
+          SDK_RELEASE_PACKAGE: ${{ github.event.client_payload.package }}
+          SDK_RELEASE_VERSION: ${{ github.event.client_payload.version }}
+          SDK_RELEASE_WORKFLOW_CONTENT_GZIP_BASE64: ${{ github.event.client_payload.workflow_content_gzip_base64 }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { spawnSync } = require('node:child_process');
+
+          function fail(message) {
+            console.error(message);
+            process.exit(1);
+          }
+
+          function run(command, args, options = {}) {
+            const { capture = false, ...spawnOptions } = options;
+            const result = spawnSync(command, args, {
+              cwd: process.cwd(),
+              encoding: 'utf8',
+              stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+              env: process.env,
+              ...spawnOptions,
+            });
+            if (result.error) throw result.error;
+            if (result.status !== 0) {
+              throw new Error(`${command} failed with status ${result.status}`);
+            }
+            return capture ? result.stdout : '';
+          }
+
+          function parseStableVersion(value) {
+            if (typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) {
+              return null;
+            }
+            return value.split('.').map(Number);
+          }
+
+          function compareVersions(left, right) {
+            const a = parseVersionRequirement(left);
+            const b = parseStableVersion(right);
+            if (!a || !b) throw new Error('SDK registry returned an unsupported stable version.');
+            for (let index = 0; index < 3; index += 1) {
+              if (a.parts[index] !== b[index]) return a.parts[index] - b[index];
+            }
+            return a.prerelease ? -1 : 0;
+          }
+
+          function parseVersionRequirement(value) {
+            if (typeof value !== 'string') return null;
+            const match = value.replace(/^[~^=]/, '').match(
+              /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/,
+            );
+            if (!match) return null;
+            return { parts: match.slice(1, 4).map(Number), prerelease: Boolean(match[4]) };
+          }
+
+          async function getJson(url, label) {
+            const response = await fetch(url, { headers: { 'User-Agent': 'RandSeed-SDK-Updater' } });
+            if (!response.ok) throw new Error(`${label} registry request failed (${response.status}).`);
+            return response.json();
+          }
+
+          function dependencySection(manifest, packageName) {
+            return ['dependencies', 'devDependencies', 'optionalDependencies']
+              .find(section => manifest[section] && Object.hasOwn(manifest[section], packageName));
+          }
+
+          function updateNpmProject(version) {
+            const manifestPath = path.resolve('package.json');
+            if (!fs.existsSync(manifestPath)) return false;
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            const section = dependencySection(manifest, '@randseed/game-sdk');
+            if (!section) return false;
+            if (manifest.workspaces) {
+              throw new Error('Automatic SDK updates currently require a single-package npm repository.');
+            }
+            if (manifest.packageManager && !manifest.packageManager.startsWith('npm@')) {
+              throw new Error('The game repository uses an unsupported package manager for SDK updates.');
+            }
+            for (const lockfile of ['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'npm-shrinkwrap.json']) {
+              if (fs.existsSync(lockfile)) {
+                throw new Error(`Automatic SDK updates do not support ${lockfile}.`);
+              }
+            }
+            const existing = manifest[section]['@randseed/game-sdk'];
+            const currentVersion = typeof existing === 'string'
+              ? existing.replace(/^[~^=]/, '')
+              : '';
+            if (!parseVersionRequirement(currentVersion)) {
+              throw new Error('The existing npm SDK dependency must use a supported registry version range.');
+            }
+            if (compareVersions(currentVersion, version) >= 0) return false;
+            const sectionFlag = section === 'devDependencies'
+              ? '--save-dev'
+              : section === 'optionalDependencies'
+                ? '--save-optional'
+                : '--save-prod';
+            run('npm', ['install', '--save-exact', sectionFlag, `@randseed/game-sdk@${version}`]);
+            return true;
+          }
+
+          function cargoDependencyMetadata() {
+            const rootManifest = path.resolve('Cargo.toml');
+            if (!fs.existsSync(rootManifest)) return null;
+            const metadataText = run('cargo', ['metadata', '--no-deps', '--format-version', '1'], { capture: true });
+            const metadata = JSON.parse(metadataText);
+            const packages = metadata.packages.filter(pkg =>
+              pkg.dependencies.some(dependency => dependency.name === 'randseed-game-sdk'));
+            return packages.length ? { rootManifest, metadata, packages } : null;
+          }
+
+          function updateRustProject(version) {
+            const cargo = cargoDependencyMetadata();
+            if (!cargo) return false;
+            for (const pkg of cargo.packages) {
+              const dependency = pkg.dependencies.find(item => item.name === 'randseed-game-sdk');
+              if (dependency.source && !dependency.source.startsWith('registry+https://github.com/rust-lang/crates.io-index')) {
+                throw new Error('Automatic updates only support randseed-game-sdk dependencies from crates.io.');
+              }
+              const args = ['add', '--manifest-path', pkg.manifest_path];
+              if (dependency.kind === 'dev') args.push('--dev');
+              if (dependency.kind === 'build') args.push('--build');
+              if (dependency.target) args.push('--target', dependency.target);
+              if (dependency.optional) args.push('--optional');
+              if (dependency.rename) args.push('--rename', dependency.rename);
+              args.push(`randseed-game-sdk@=${version}`);
+              run('cargo', args);
+            }
+            run('cargo', [
+              'update',
+              '--manifest-path',
+              cargo.rootManifest,
+              '--package',
+              'randseed-game-sdk',
+              '--precise',
+              version,
+            ]);
+            return true;
+          }
+
+          async function main() {
+            const source = process.env.SDK_RELEASE_SOURCE;
+            const packageName = process.env.SDK_RELEASE_PACKAGE;
+            const eventVersion = process.env.SDK_RELEASE_VERSION;
+            const compressedWorkflowContent = process.env.SDK_RELEASE_WORKFLOW_CONTENT_GZIP_BASE64;
+            const expectedPackages = {
+              npm: '@randseed/game-sdk',
+              randseedsdk: 'randseed-game-sdk',
+            };
+            if (expectedPackages[source] !== packageName
+              || !parseStableVersion(eventVersion)
+              || typeof compressedWorkflowContent !== 'string'
+              || compressedWorkflowContent.length === 0
+              || compressedWorkflowContent.length % 4 !== 0
+              || !/^[A-Za-z0-9+/]+={0,2}$/.test(compressedWorkflowContent)) {
+              fail('The SDK release dispatch payload is invalid.');
+            }
+            const compressedWorkflow = Buffer.from(compressedWorkflowContent, 'base64');
+            if (compressedWorkflow.toString('base64') !== compressedWorkflowContent) {
+              fail('The SDK release dispatch workflow bundle is invalid.');
+            }
+            let workflowContent;
+            try {
+              const { gunzipSync } = require('node:zlib');
+              const workflowBytes = gunzipSync(compressedWorkflow, { maxOutputLength: 100000 });
+              workflowContent = new TextDecoder('utf-8', { fatal: true }).decode(workflowBytes);
+            } catch {
+              fail('The SDK release dispatch workflow bundle is invalid.');
+            }
+            if (Buffer.byteLength(workflowContent, 'utf8') > 100000
+              || !/^# randseed-workflow-version: (?:1[1-9]|[2-9]\d+)\s*$/m.test(workflowContent)
+              || workflowContent.includes(['__RANDSEED', 'SAFE_PACKAGE_VALIDATOR__'].join('_'))
+              || !workflowContent.includes('def validate_and_extract(')) {
+              fail('The SDK release dispatch workflow is unsupported.');
+            }
+
+            if (source === 'npm') {
+              const eventMetadata = await getJson(
+                `https://registry.npmjs.org/@randseed%2fgame-sdk/${eventVersion}`,
+                'npm',
+              );
+              if (eventMetadata.name !== packageName || eventMetadata.version !== eventVersion) {
+                fail('The npm SDK release is not available in the registry.');
+              }
+            } else {
+              const eventMetadata = await getJson(
+                `https://crates.io/api/v1/crates/randseed-game-sdk/${eventVersion}`,
+                'crates.io',
+              );
+              if (eventMetadata.version?.crate !== packageName
+                || eventMetadata.version?.num !== eventVersion
+                || eventMetadata.version?.yanked === true) {
+                fail('The Rust SDK release is not available in crates.io.');
+              }
+            }
+
+            const npmMetadata = await getJson('https://registry.npmjs.org/@randseed%2fgame-sdk/latest', 'npm');
+            let npmVersion = npmMetadata.version;
+            if (!parseStableVersion(npmVersion)) fail('npm latest does not point to a stable SDK version.');
+            if (source === 'npm' && compareVersions(eventVersion, npmVersion) > 0) {
+              npmVersion = eventVersion;
+            }
+
+            const cratesMetadata = await getJson('https://crates.io/api/v1/crates/randseed-game-sdk', 'crates.io');
+            let rustVersion = cratesMetadata.crate?.max_stable_version;
+            if (!parseStableVersion(rustVersion)) fail('crates.io did not return a stable SDK version.');
+            if (source === 'randseedsdk' && compareVersions(eventVersion, rustVersion) > 0) {
+              rustVersion = eventVersion;
+            }
+
+            const branch = 'randseed/sdk-updates';
+            run('git', ['checkout', '-B', branch, process.env.GITHUB_SHA]);
+            const npmUpdated = updateNpmProject(npmVersion);
+            const rustUpdated = updateRustProject(rustVersion);
+            if (!npmUpdated && !rustUpdated) {
+              console.log('No declared RandSeed SDK dependency needs an update.');
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, 'pull_request_needed=false\n');
+              return;
+            }
+
+            const workflowPath = '.github/workflows/randseed-deploy.yml';
+            fs.mkdirSync(path.dirname(workflowPath), { recursive: true });
+            fs.writeFileSync(workflowPath, workflowContent.endsWith('\n') ? workflowContent : `${workflowContent}\n`);
+
+            run('git', ['add', '-A']);
+            const changedFiles = run('git', ['diff', '--cached', '--name-only'], { capture: true })
+              .split(/\r?\n/).filter(Boolean);
+            const allowedPath = file =>
+              file === workflowPath
+              || file === 'package.json'
+              || file === 'package-lock.json'
+              || file === 'Cargo.toml'
+              || file === 'Cargo.lock'
+              || /^.+\/Cargo\.toml$/.test(file)
+              || /^.+\/Cargo\.lock$/.test(file);
+            if (changedFiles.some(file => !allowedPath(file))) {
+              fail('The SDK updater changed an unexpected file; refusing to create a pull request.');
+            }
+            if (changedFiles.length === 0) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, 'pull_request_needed=false\n');
+              return;
+            }
+
+            const title = 'Update RandSeed SDK dependencies and deployment workflow';
+            run('git', ['config', 'user.name', 'github-actions[bot]']);
+            run('git', ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com']);
+            run('git', ['-c', 'core.hooksPath=/dev/null', 'commit', '-m', title]);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'pull_request_needed=true\n');
+          }
+
+          main().catch(error => fail(error instanceof Error ? error.message : 'SDK update failed.'));
+          NODE
+
+      - name: Push SDK update branch and open pull request
+        if: steps.sdk_update.outputs.pull_request_needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_UPDATE_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          SDK_UPDATE_REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$SDK_UPDATE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "Invalid GitHub repository context" >&2
+            exit 1
+          fi
+          branch="randseed/sdk-updates"
+          git remote set-url origin "https://github.com/$SDK_UPDATE_REPOSITORY.git"
+          git -c core.hooksPath=/dev/null -c credential.helper= -c 'credential.helper=!gh auth git-credential' ls-remote --heads origin "$branch" > "$RUNNER_TEMP/randseed-sdk-branch"
+          if [[ -s "$RUNNER_TEMP/randseed-sdk-branch" ]]; then
+            git -c core.hooksPath=/dev/null -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+          fi
+          git -c core.hooksPath=/dev/null -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --force-with-lease origin "HEAD:refs/heads/$branch"
+
+          title="Update RandSeed SDK dependencies and deployment workflow"
+          body=$'This pull request updates already-declared RandSeed SDK dependencies and lockfiles to the latest stable registry versions.\nIt also refreshes `.github/workflows/randseed-deploy.yml` from the trusted SDK release dispatch.\n\nReview and merge this pull request manually. It does not deploy or merge automatically.'
+          pull_requests=$(gh pr list --state open --head "$branch" --base "$SDK_UPDATE_BASE_BRANCH" --json number)
+          pull_request_number=$(node -e 'const list = JSON.parse(process.argv[1]); if (list.length) process.stdout.write(String(list[0].number));' "$pull_requests")
+          if [[ -n "$pull_request_number" ]]; then
+            gh pr edit "$pull_request_number" --title "$title" --body "$body"
+          else
+            gh pr create --base "$SDK_UPDATE_BASE_BRANCH" --head "$branch" --title "$title" --body "$body"
+          fi
