@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 
 /**
  * Neutralizes blocked iframe shell escape patterns (`window.parent`, `window.top`,
@@ -28,14 +28,63 @@ function randseedStaticSecuritySanitizer(): Plugin {
   };
 }
 
-export default defineConfig(({ command }) => {
+/**
+ * Dev-only fallback: if a developer runs standalone `vite` directly instead of `npm run dev`
+ * (`tsx server.ts`), inject the local preview game ID meta tag when absent so RoomClient
+ * does not immediately fail with GAME_ID_UNAVAILABLE. Never runs during production `vite build`.
+ */
+function localDevPreviewMetaPlugin(): Plugin {
+  return {
+    name: 'local-dev-preview-meta',
+    apply: 'serve',
+    transformIndexHtml(html) {
+      if (/<meta\s+name=["']randseed-game-id["']/i.test(html)) {
+        return html;
+      }
+      const previewGameId = (process.env.RANDSEED_GAME_ID || process.env.GAME_ID || '').trim();
+      const safeId = /^[A-Za-z0-9_-]{1,64}$/.test(previewGameId)
+        ? previewGameId
+        : 'royal-blackjack-preview';
+      return html.replace(
+        /<head\b[^>]*>/i,
+        (headTag) => `${headTag}\n    <meta name="randseed-game-id" content="${safeId}" />`
+      );
+    },
+  };
+}
+
+export default defineConfig(({ command, mode }) => {
   if (command === 'build') {
     process.env.NODE_ENV = 'production';
   }
+
+  // Guard against empty `VITE_RANDSEED_GAME_ID=` in a local .env/.env.local file,
+  // which otherwise causes @randseed/game-sdk's getRandseedGameId() to throw TypeError.
+  const loadedEnv = loadEnv(mode, process.cwd(), '');
+  const hasEmptyGameId =
+    Object.prototype.hasOwnProperty.call(loadedEnv, 'VITE_RANDSEED_GAME_ID') &&
+    loadedEnv.VITE_RANDSEED_GAME_ID.trim() === '';
+
+  const defineMap: Record<string, string> = {};
+  if (command === 'build') {
+    defineMap['process.env.NODE_ENV'] = JSON.stringify('production');
+  }
+  if (hasEmptyGameId) {
+    defineMap['import.meta.env.VITE_RANDSEED_GAME_ID'] = 'undefined';
+  }
+
+  const backendPort = process.env.APP_PORT || '3000';
+  const backendOrigin = `http://127.0.0.1:${backendPort}`;
+
   return {
     base: './',
-    plugins: [react(), tailwindcss(), randseedStaticSecuritySanitizer()],
-    define: command === 'build' ? { 'process.env.NODE_ENV': JSON.stringify('production') } : undefined,
+    plugins: [
+      react(),
+      tailwindcss(),
+      localDevPreviewMetaPlugin(),
+      randseedStaticSecuritySanitizer(),
+    ],
+    define: Object.keys(defineMap).length > 0 ? defineMap : undefined,
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
@@ -59,6 +108,12 @@ export default defineConfig(({ command }) => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
+      proxy: {
+        '/api': { target: backendOrigin, changeOrigin: true },
+        '/ws': { target: backendOrigin, ws: true, changeOrigin: true },
+        '/health': { target: backendOrigin, changeOrigin: true },
+        '/manifest': { target: backendOrigin, changeOrigin: true },
+      },
     },
   };
 });

@@ -108,6 +108,24 @@ export function validateGameManifest(manifest: unknown): asserts manifest is Gam
     }
     validateJsonValue(schema);
   }
+  if (Object.hasOwn(manifest, "guardedHumanActions")) {
+    if (!Array.isArray(manifest.guardedHumanActions)) {
+      throw new SdkProtocolError(
+        "INVALID_MANIFEST",
+        "guardedHumanActions must be an array of non-empty strings.",
+      );
+    }
+    const seen = new Set<string>();
+    for (const actionName of manifest.guardedHumanActions) {
+      if (!isNonEmptyString(actionName) || seen.has(actionName)) {
+        throw new SdkProtocolError(
+          "INVALID_MANIFEST",
+          "guardedHumanActions must contain unique, non-empty action names.",
+        );
+      }
+      seen.add(actionName);
+    }
+  }
   if (Object.hasOwn(manifest, "resultDefinition")) {
     try {
       validateGameResultDefinition(manifest.resultDefinition);

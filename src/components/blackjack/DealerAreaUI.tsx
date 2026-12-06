@@ -1,12 +1,19 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { PlayingCard } from './PlayingCardUI';
-import { Trophy } from 'lucide-react';
+import { PlayingCard, CardBackArt } from './PlayingCardUI';
+import {
+  CARD_DEAL_STEP_SEC,
+  FLOP_BURN_PAUSE_SEC,
+  TURN_BURN_PAUSE_SEC,
+  RIVER_BURN_PAUSE_SEC,
+} from './DelayedScore';
+import { Trophy, RefreshCw } from 'lucide-react';
 import { Hand } from '@/store/gameStore';
 import type { HoldemTableState } from '@/backend/texasHoldemEngine';
 import { CurrencyIcon } from '../CurrencyIcon';
-import championshipDealerImg from '@/assets/images/championship_dealer_1795347421515.jpg';
-import championshipCardBackImg from '@/assets/images/championship_card_back_1795347422221.jpg';
+import { useUIStore, selectPersonaComboOffset } from '@/store/uiStore';
+import { getTableDealerPersona } from '@/utils/tablePersonas';
+import { soundManager } from '@/lib/sounds';
 
 export const RoyalBlackjackLogo = ({ className }: { className?: string }) => {
   return (
@@ -29,7 +36,6 @@ export const RoyalBlackjackLogo = ({ className }: { className?: string }) => {
         </linearGradient>
       </defs>
 
-      {/* Outer Brushed Champagne Brass Rim & Midnight Sapphire Medallion */}
       <circle cx="50" cy="50" r="49" fill="url(#rhBrassGrad)" />
       <circle cx="50" cy="50" r="45.5" fill="url(#rhBgGrad)" stroke="#060912" strokeWidth="1.5" />
       <circle
@@ -43,7 +49,6 @@ export const RoyalBlackjackLogo = ({ className }: { className?: string }) => {
         opacity="0.7"
       />
 
-      {/* Pocket Aces / Ace-King Emblem */}
       <g transform="translate(36, 56) rotate(-13)">
         <rect
           x="-12"
@@ -88,7 +93,6 @@ export const RoyalBlackjackLogo = ({ className }: { className?: string }) => {
         />
       </g>
 
-      {/* Crown Crest */}
       <g transform="translate(50, 24)">
         <path
           d="M-17 8 L-20 -4 L-8.5 2 L0 -8.5 L8.5 2 L20 -4 L17 8 Z"
@@ -116,6 +120,7 @@ const STREET_LABELS: Record<string, string> = {
 };
 
 export function DealerArea({
+  tableId = 'table_1',
   houseId,
   name,
   houseName,
@@ -124,7 +129,9 @@ export function DealerArea({
   minBet = 10,
   mode,
   playerNames,
+  potPulseKey = 0,
 }: {
+  tableId?: string;
   houseId: string;
   name: string;
   houseName?: string;
@@ -139,8 +146,20 @@ export function DealerArea({
   liquidity?: number;
   isInitialDealRevealPending?: boolean;
   playerNames?: Record<string, string>;
+  potPulseKey?: number;
 }) {
+  const personaComboOffset = useUIStore(selectPersonaComboOffset);
+  const cyclePersonaCombo = useUIStore((s) => s.cyclePersonaCombo);
+  const dealerPersona = React.useMemo(
+    () => getTableDealerPersona(tableId, personaComboOffset),
+    [tableId, personaComboOffset]
+  );
+
   const [dealerImgError, setDealerImgError] = React.useState(false);
+  React.useEffect(() => {
+    setDealerImgError(false);
+  }, [dealerPersona.avatar]);
+
   const resolvedHostName = houseName?.trim() || name.replace("'s Table", '').trim() || 'Championship';
   const displayTableTitle = houseId === 'system' ? "Royal Hold'em" : resolvedHostName;
 
@@ -158,36 +177,63 @@ export function DealerArea({
   const topWinner = isShowdown && holdem?.winners && holdem.winners.length > 0 ? holdem.winners[0] : null;
   const topWinnerName = topWinner
     ? playerNames?.[topWinner.playerId] ||
-      (topWinner.playerId === 'bot_dealer' ? 'Pro Bot' : topWinner.playerId)
+      (topWinner.playerId === 'bot_dealer' ? 'Opponent' : topWinner.playerId)
     : '';
 
+  // Authentic Casino Croupier community card rhythm:
+  // Flop: burn pause (0.28s) + crisp 1-2-3 spread (0.34s apart)
+  // Turn: deliberate burn pause (0.38s) + single glide
+  // River: dramatic burn pause (0.48s) + single glide
+  const getCommunityCardDelaySec = (slotIdx: number): number => {
+    if (slotIdx < 3) {
+      return FLOP_BURN_PAUSE_SEC + slotIdx * CARD_DEAL_STEP_SEC;
+    }
+    if (slotIdx === 3) {
+      return TURN_BURN_PAUSE_SEC;
+    }
+    return RIVER_BURN_PAUSE_SEC;
+  };
+
   return (
-    <div className="w-full flex flex-col items-center justify-start z-20 pt-0.5 sm:pt-1 select-none">
-      {/* International Championship Croupier Medallion & Table Telemetry Strip */}
-      <div className="flex flex-col items-center mb-1.5 sm:mb-2">
-        <div className="relative flex items-center justify-center">
-          {/* Outer Championship Brass Halo */}
-          <div className="w-12 h-12 sm:w-14 sm:h-14 md:w-16 md:h-16 rounded-full p-[2px] bg-gradient-to-b from-[#f5df9d] via-[#c9a252] to-[#7c5d22] shadow-[0_8px_24px_rgba(0,0,0,0.75)]">
+    <div className="w-full flex flex-col items-center justify-start z-20 pt-0.5 select-none">
+      {/* Dealer Portrait Medallion (click to cycle 3F + 2M dealer/bot pairings) */}
+      <div className="flex flex-col items-center mb-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            soundManager.playClick();
+            cyclePersonaCombo();
+          }}
+          title={`Dealer ${dealerPersona.name} · ${dealerPersona.feltTheme.label} — Click to switch Dealer & Felt`}
+          className="relative flex items-center justify-center group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#d8b36a] rounded-full"
+        >
+          <div className="w-12 h-12 sm:w-14 sm:h-14 md:w-16 md:h-16 shrink-0 rounded-full p-[2px] bg-gradient-to-b from-[#f5df9d] via-[#c9a252] to-[#7c5d22] shadow-[0_8px_24px_rgba(0,0,0,0.75)] transition-transform group-hover:scale-105">
             <div className="w-full h-full rounded-full overflow-hidden bg-[#0a1224] border border-[#060912]">
               {!dealerImgError ? (
                 <img
-                  src={championshipDealerImg}
-                  alt="Championship Dealer"
+                  src={dealerPersona.avatar}
+                  alt={`Dealer ${dealerPersona.name}`}
                   onError={() => setDealerImgError(true)}
-                  className="w-full h-full object-cover object-top scale-[1.06]"
+                  className="block w-full h-full object-cover object-center scale-[1.04]"
                 />
               ) : (
                 <RoyalBlackjackLogo className="w-full h-full object-cover" />
               )}
             </div>
           </div>
-          <span className="absolute -bottom-1.5 px-2 py-[1px] rounded-full bg-gradient-to-b from-[#f5df9d] to-[#c49744] text-[#060912] font-black text-[8px] sm:text-[9px] uppercase tracking-[0.16em] border border-[#060912] shadow-md">
-            Dealer
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#090d16]/90 border border-[#d8b36a]/70 text-[#f5df9d] flex items-center justify-center shadow opacity-80 group-hover:opacity-100 group-hover:rotate-180 transition-all duration-300"
+          >
+            <RefreshCw className="w-2.5 h-2.5" />
           </span>
-        </div>
+          <span className="absolute -bottom-1.5 px-2 py-[1px] rounded-full bg-gradient-to-b from-[#f5df9d] to-[#c49744] text-[#060912] font-black text-[8px] sm:text-[9px] uppercase tracking-[0.14em] border border-[#060912] shadow-md whitespace-nowrap">
+            {dealerPersona.name}
+          </span>
+        </button>
 
         {/* Crisp Broadcast Info Line */}
-        <div className="flex items-center justify-center flex-wrap gap-x-2 gap-y-0.5 px-4 mt-2.5 text-[11px] sm:text-xs text-slate-300 font-medium tracking-wide">
+        <div className="flex items-center justify-center flex-wrap gap-x-2 gap-y-0.5 px-4 mt-2 text-[11px] sm:text-xs text-slate-300 font-medium tracking-wide">
           <span className="text-white font-semibold flex items-center gap-1">
             {mode === 'tournament' && <Trophy className="w-3.5 h-3.5 text-[#d8b36a]" />}
             {displayTableTitle}
@@ -204,8 +250,14 @@ export function DealerArea({
       </div>
 
       {/* Center Pot Readout */}
-      <div className="flex flex-col items-center mb-2 sm:mb-2.5">
-        <div className="flex items-center gap-2 px-4 py-1 rounded-full bg-[#070b15]/90 border border-[#d8b36a]/40 shadow-[0_6px_20px_rgba(0,0,0,0.6)]">
+      <div className="flex flex-col items-center mb-1.5 sm:mb-2">
+        <motion.div
+          key={`pot-pulse-${potPulseKey}`}
+          initial={potPulseKey > 0 ? { scale: 1.14 } : false}
+          animate={{ scale: 1 }}
+          transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+          className="flex items-center gap-2 px-3.5 py-0.5 rounded-full bg-[#070b15]/90 border border-[#d8b36a]/45 shadow-[0_6px_20px_rgba(0,0,0,0.6)]"
+        >
           <span className="text-[10px] sm:text-[11px] uppercase tracking-[0.16em] text-slate-400 font-semibold">
             Pot
           </span>
@@ -213,7 +265,7 @@ export function DealerArea({
           <span className="font-mono tabular-nums font-bold text-sm sm:text-base text-[#f5df9d]">
             {pot.toLocaleString()}
           </span>
-        </div>
+        </motion.div>
 
         {sidePots.length > 1 && (
           <div className="flex items-center gap-2 mt-1 text-[11px] font-mono tabular-nums text-slate-300/80">
@@ -227,23 +279,20 @@ export function DealerArea({
         )}
       </div>
 
-      {/* Single 52-Card Championship Deck + 5 Community Card Slots (Flop · Turn · River) */}
+      {/* Single 52-Card Deck + 5 Community Card Slots (+10% enlarged) */}
       <div className="max-w-full overflow-hidden flex items-center justify-center gap-2 sm:gap-3 px-2 sm:px-3.5 py-2 rounded-2xl bg-[#070c18]/50 border border-[#d8b36a]/25 shadow-[inset_0_2px_18px_rgba(0,0,0,0.5)]">
-        {/* Compact 1-Deck Stack */}
+        {/* Compact 1-Deck Stack with Minimalist Gold Bracelet Card Back (+10% size) */}
         <div
           title="1 Standard 52-Card Deck · VRF Shuffled Every Hand"
-          className="hidden sm:flex flex-col items-center shrink-0 pr-1.5 border-r border-[#d8b36a]/15"
+          className="hidden sm:flex flex-col items-center shrink-0 pr-2 border-r border-[#d8b36a]/15"
         >
-          <div className="relative w-[42px] h-[60px] md:w-[46px] md:h-[66px]">
-            {/* Layered deck edge depth */}
+          <div className="relative w-[46px] h-[66px] md:w-[51px] md:h-[73px]">
             <div className="absolute inset-0 translate-x-[3px] translate-y-[3px] rounded-md bg-[#ede8dd] border border-[#b99b5b]/60 shadow-sm" />
             <div className="absolute inset-0 translate-x-[1.5px] translate-y-[1.5px] rounded-md bg-[#f5f1e8] border border-[#c8ab68]/70 shadow-sm" />
-            <div className="relative w-full h-full rounded-md overflow-hidden border border-[#d8b36a]/75 shadow-[0_6px_14px_rgba(0,0,0,0.65)] bg-[#0b1328]">
-              <img
-                src={championshipCardBackImg}
-                alt="52-Card Championship Deck"
-                className="w-full h-full object-cover"
-              />
+            <div className="relative w-full h-full rounded-md overflow-hidden border border-[#d8b36a]/75 shadow-[0_6px_14px_rgba(0,0,0,0.65)] bg-[#f8f5ed] p-[1.5px]">
+              <div className="w-full h-full rounded-[4px] overflow-hidden bg-[#081022]">
+                <CardBackArt />
+              </div>
             </div>
           </div>
           <span className="mt-1.5 text-[8px] font-mono uppercase tracking-[0.14em] text-[#d8b36a]/70">
@@ -251,7 +300,7 @@ export function DealerArea({
           </span>
         </div>
 
-        {/* 5 Community Card Slots */}
+        {/* 5 Community Card Slots (+10% enlarged) */}
         <div className="flex items-center justify-center gap-1 sm:gap-2">
           {[0, 1, 2, 3, 4].map((slotIdx) => {
             const card = communityCards[slotIdx];
@@ -262,17 +311,19 @@ export function DealerArea({
             return (
               <div
                 key={slotIdx}
-                className="w-[48px] h-[68px] sm:w-[64px] sm:h-[92px] md:w-[72px] md:h-[104px] lg:w-[80px] lg:h-[116px] rounded-lg border border-dashed border-[#d8b36a]/22 bg-[#0a1224]/40 flex items-center justify-center relative"
+                className="w-[53px] h-[75px] sm:w-[70px] sm:h-[101px] md:w-[79px] md:h-[114px] lg:w-[88px] lg:h-[128px] rounded-lg border border-dashed border-[#d8b36a]/22 bg-[#0a1224]/40 flex items-center justify-center relative"
               >
                 <AnimatePresence mode="popLayout">
                   {card ? (
                     <PlayingCard
-                      key={`${slotIdx}-${card.value}-${card.suit}`}
+                      key={`h${holdem?.handId ?? 0}-board-${slotIdx}-${card.value}-${card.suit}`}
                       card={card}
                       index={0}
                       size="lg"
                       overlap={false}
-                      globalDelayIndex={slotIdx < 3 ? slotIdx * 0.6 : 0.2}
+                      pan={(slotIdx - 2) * 0.22}
+                      dealFrom={{ x: -72, y: -16 }}
+                      customDelaySec={getCommunityCardDelaySec(slotIdx)}
                       isHighlighted={isWinCard}
                       isDimmed={isDimCard}
                     />
@@ -295,9 +346,9 @@ export function DealerArea({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
-            className="mt-2.5 px-4 py-1.5 rounded-xl bg-[#0d1629]/95 border border-[#d8b36a]/55 shadow-[0_10px_28px_rgba(0,0,0,0.7)] flex items-center gap-2 text-xs sm:text-sm"
+            className="mt-2 px-3.5 py-1 rounded-xl bg-[#0d1629]/95 border border-[#d8b36a]/55 shadow-[0_10px_28px_rgba(0,0,0,0.7)] flex items-center gap-2 text-xs sm:text-sm"
           >
-            <Trophy className="w-4 h-4 text-[#e6c478] shrink-0" />
+            <Trophy className="w-3.5 h-3.5 text-[#e6c478] shrink-0" />
             <span className="text-white font-bold">{topWinnerName}</span>
             <span className="text-slate-400">wins</span>
             <span className="text-[#f5df9d] font-mono tabular-nums font-bold">

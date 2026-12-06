@@ -1,13 +1,204 @@
-import React, { useState, useEffect } from 'react';
-
-export const CARD_DEAL_STEP_SEC = 0.22;
-export const CARD_DEAL_STEP_MS = 220;
-export const CARD_LAND_BUFFER_MS = 260;
+import React, { useState, useEffect, useRef } from 'react';
+import type { Table } from '@/store/gameStore';
 
 /**
- * Computes the exact sequential dealing order of occupied seats that have cards in this round,
- * matching a real casino table: Seat 1 (far right, seats.length - 1) -> Seat 7 (far left, 0),
- * skipping empty seats (or respecting server VRF turnOrder when table uses Random order).
+ * Authentic live casino croupier dealing cadence:
+ * Unhurried, tactile 2-pass hole deal + deliberate burn-paused Flop/Turn/River reveals.
+ */
+export const CARD_DEAL_STEP_SEC = 0.58;
+export const CARD_DEAL_STEP_MS = 580;
+export const CARD_FLIGHT_SEC = 0.64;
+export const CARD_FLIGHT_MS = 640;
+export const CARD_LAND_BUFFER_MS = 240;
+/** Brief beat so blind chips finish gliding into the pot before hole card 1 deals */
+export const HOLE_START_DELAY_SEC = 0.58;
+export const HOLE_PASS_GAP_SEC = 0.34;
+/** Burn pauses ensure street-closing Call/Bet chips finish sliding into pot before Flop/Turn/River deals */
+export const FLOP_BURN_PAUSE_SEC = 0.72;
+export const TURN_BURN_PAUSE_SEC = 0.8;
+export const RIVER_BURN_PAUSE_SEC = 0.92;
+/** End-of-hand showdown dwell & pot-to-winner sweep timing (real-world table viewing cadence) */
+export const WIN_SWEEP_BASE_DELAY_MS = 850;
+export const SHOWDOWN_DWELL_MIN_MS = 4600;
+export const SHOWDOWN_SKIP_UNLOCK_MS = 2300;
+
+/**
+ * Exact ms until the last hole card in a 2-pass clockwise Hold'em deal lands on the felt.
+ */
+export function getHoldemHoleDealDurationMs(dealtPlayerCount: number): number {
+  const n = Math.max(1, dealtPlayerCount);
+  const lastCardDelaySec =
+    HOLE_START_DELAY_SEC +
+    n * CARD_DEAL_STEP_SEC +
+    HOLE_PASS_GAP_SEC +
+    (n - 1) * CARD_DEAL_STEP_SEC;
+  return Math.round((lastCardDelaySec + CARD_FLIGHT_SEC) * 1000) + CARD_LAND_BUFFER_MS;
+}
+
+/**
+ * Exact ms until newly dealt community cards (Flop / Turn / River) finish landing.
+ */
+export function getHoldemCommunityDealDurationMs(
+  prevCount: number,
+  nextCount: number
+): number {
+  if (nextCount <= prevCount) return 0;
+  let lastDelaySec = 0;
+  for (let slot = prevCount; slot < nextCount; slot++) {
+    const slotDelay =
+      slot < 3
+        ? FLOP_BURN_PAUSE_SEC + slot * CARD_DEAL_STEP_SEC
+        : slot === 3
+        ? TURN_BURN_PAUSE_SEC
+        : RIVER_BURN_PAUSE_SEC;
+    if (slotDelay > lastDelaySec) lastDelaySec = slotDelay;
+  }
+  return Math.round((lastDelaySec + CARD_FLIGHT_SEC) * 1000) + CARD_LAND_BUFFER_MS;
+}
+
+/**
+ * Gate hook that keeps the Action Panel hidden until all newly dealt Hole Cards,
+ * Flop, Turn, or River cards have completely landed on the table.
+ * Detects transitions synchronously on render so Action HUD never flashes early.
+ */
+export function useHoldemDealGate(table: Table | undefined): {
+  isDealingAnim: boolean;
+  dealingLabel: string;
+} {
+  const tableId = table?.id ?? '';
+  const status = table?.status ?? 'waiting';
+  const roundsPlayed = table?.roundsPlayed ?? 0;
+  const handId = table?.holdem?.handId ?? 0;
+  const communityCount = table?.holdem?.communityCards?.length ?? 0;
+  const dealtPlayersCount = (table?.seats || []).filter(
+    (s) => s.userId && !s.isSplitHand && (s.hand?.cards?.length ?? 0) > 0
+  ).length;
+
+  const prevStateRef = useRef<{
+    tableId: string;
+    status: string;
+    roundsPlayed: number;
+    handId: number;
+    communityCount: number;
+    dealtPlayersCount: number;
+  }>({
+    tableId,
+    status,
+    roundsPlayed,
+    handId,
+    communityCount,
+    dealtPlayersCount,
+  });
+
+  const [gateState, setGateState] = useState<{
+    active: boolean;
+    label: string;
+    seq: number;
+  }>({ active: false, label: '', seq: 0 });
+
+  const prev = prevStateRef.current;
+  const isSameTable = prev.tableId === tableId;
+  const isNewHoleDeal =
+    status === 'playing' &&
+    dealtPlayersCount > 0 &&
+    (!isSameTable ||
+      prev.status !== 'playing' ||
+      (handId > 0 && prev.handId !== handId) ||
+      (handId === 0 && prev.roundsPlayed !== roundsPlayed) ||
+      (prev.dealtPlayersCount === 0 && dealtPlayersCount > 0));
+
+  const isNewCommunityDeal =
+    isSameTable &&
+    status === 'playing' &&
+    !isNewHoleDeal &&
+    communityCount > prev.communityCount;
+
+  const pendingSyncLabel = isNewHoleDeal
+    ? 'Dealing Hole Cards...'
+    : isNewCommunityDeal
+    ? communityCount === 3
+      ? 'Dealing Flop...'
+      : communityCount === 4
+      ? 'Dealing Turn...'
+      : 'Dealing River...'
+    : '';
+
+  useEffect(() => {
+    const prevSnap = prevStateRef.current;
+    const sameTable = prevSnap.tableId === tableId;
+
+    const newHole =
+      status === 'playing' &&
+      dealtPlayersCount > 0 &&
+      (!sameTable ||
+        prevSnap.status !== 'playing' ||
+        (handId > 0 && prevSnap.handId !== handId) ||
+        (handId === 0 && prevSnap.roundsPlayed !== roundsPlayed) ||
+        (prevSnap.dealtPlayersCount === 0 && dealtPlayersCount > 0));
+
+    const newCommunity =
+      sameTable &&
+      status === 'playing' &&
+      !newHole &&
+      communityCount > prevSnap.communityCount;
+
+    const prevCommCount = sameTable ? prevSnap.communityCount : 0;
+
+    prevStateRef.current = {
+      tableId,
+      status,
+      roundsPlayed,
+      handId,
+      communityCount,
+      dealtPlayersCount,
+    };
+
+    if (status !== 'playing') {
+      setGateState((s) => (s.active ? { active: false, label: '', seq: s.seq + 1 } : s));
+      return;
+    }
+
+    let durationMs = 0;
+    let label = '';
+
+    if (newHole) {
+      durationMs = getHoldemHoleDealDurationMs(dealtPlayersCount);
+      label = 'Dealing Hole Cards...';
+    } else if (newCommunity) {
+      durationMs = getHoldemCommunityDealDurationMs(prevCommCount, communityCount);
+      label =
+        communityCount === 3
+          ? 'Dealing Flop...'
+          : communityCount === 4
+          ? 'Dealing Turn...'
+          : 'Dealing River...';
+    }
+
+    if (durationMs > 0) {
+      setGateState((s) => ({ active: true, label, seq: s.seq + 1 }));
+      const timer = setTimeout(() => {
+        setGateState((s) => ({ ...s, active: false }));
+      }, durationMs);
+      return () => clearTimeout(timer);
+    }
+  }, [tableId, status, roundsPlayed, handId, communityCount, dealtPlayersCount]);
+
+  if (status !== 'playing') {
+    return { isDealingAnim: false, dealingLabel: '' };
+  }
+
+  if (isNewHoleDeal || isNewCommunityDeal) {
+    return { isDealingAnim: true, dealingLabel: pendingSyncLabel };
+  }
+
+  return {
+    isDealingAnim: gateState.active,
+    dealingLabel: gateState.label || 'Dealing...',
+  };
+}
+
+/**
+ * Computes the exact sequential dealing order of occupied seats that have cards in this round.
  */
 export function computeActiveDealtSeatOrder(
   seats: Array<{ userId: string | null; hand: any; isSplitHand?: boolean }> | undefined,
@@ -42,11 +233,6 @@ export function computeActiveDealtSeatOrder(
   return ordered;
 }
 
-/**
- * Total ms until the final card of the 2-pass casino deal (Dealer's 2nd hole card) lands.
- * Pass 1: N active seats (0..N-1) -> Dealer upcard (N)
- * Pass 2: N active seats (N+1..2N) -> Dealer hole card (2N+1)
- */
 export function getInitialDealTotalMs(activeDealtCount: number): number {
   const n = Math.max(1, activeDealtCount);
   return (2 * n + 1) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
@@ -90,13 +276,11 @@ export const DelayedScore: React.FC<DelayedScoreProps> = ({
     if (isSplitHand) {
       delay = cardsLength <= 2 && tableStatus === 'playing' ? 180 : 0;
     } else if (cardsLength <= 2 && (tableStatus === 'playing' || forceInitialDealDelay)) {
-      setDisplayedScore("");
+      setDisplayedScore('');
       if (isDealer) {
-        // Reveal dealer's visible score right after the dealer's 2nd card lands
         delay = (2 * n + 1) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
       } else {
-        // Reveal each seated player's score right after their 2nd card lands
-        delay = ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
+        delay = (n + 1 + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
       }
     } else {
       delay = 0;
@@ -120,16 +304,9 @@ export const DelayedScore: React.FC<DelayedScoreProps> = ({
     forceInitialDealDelay,
   ]);
 
-  return (
-    <>{displayedScore !== "" && displayedScore !== 0 ? displayedScore : ""}</>
-  );
+  return <>{displayedScore !== '' && displayedScore !== 0 ? displayedScore : ''}</>;
 };
 
-/**
- * Tracks when the full authentic 2-pass casino deal finishes so player turn HUDs,
- * side-bet outcomes, and action countdowns only activate after all initial cards
- * (Seat 1 -> Seat N -> Dealer, twice) have landed.
- */
 export function useDealRevealedSeats(
   tableStatus: string | undefined,
   activeDealtOrder: number[],
@@ -161,16 +338,14 @@ export function useDealRevealedSeats(
       const order = activeDealtOrder.length > 0 ? activeDealtOrder : [0];
       const n = order.length;
 
-      // Mark each seat's own 2nd card as landed in exact Seat 1 -> Seat N sequence
       order.forEach((sIdx, rank) => {
-        const delay = ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
+        const delay = (n + 1 + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
         const timer = setTimeout(() => {
           setRevealedSeats((prev) => ({ ...prev, [sIdx]: true }));
         }, delay);
         timers.push(timer);
       });
 
-      // Only open player action turns once the dealer's final (2nd) card has landed
       const fullDealTimer = setTimeout(() => {
         setAllInitialDealt(true);
       }, getInitialDealTotalMs(n));

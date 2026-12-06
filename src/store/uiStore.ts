@@ -25,6 +25,7 @@ export interface UIState {
   dealCountdown: number | null;
   recentWinAmount: { amount: number, won: boolean, seats?: number[] } | null;
   fourColorDeck: boolean;
+  personaComboOffset: number;
 }
 
 // Actions
@@ -51,6 +52,7 @@ export interface UIActions {
   setDealCountdown: (countdown: number | null) => void;
   setRecentWinAmount: (amount: UIState['recentWinAmount']) => void;
   setFourColorDeck: (enabled: boolean) => void;
+  cyclePersonaCombo: () => void;
 }
 
 // Store = State + Actions
@@ -79,6 +81,7 @@ const initialState: UIState = {
   dealCountdown: null,
   recentWinAmount: null,
   fourColorDeck: false,
+  personaComboOffset: 0,
 };
 
 // Mutations
@@ -103,10 +106,23 @@ export const useUIStore = create<UIStore>((set) => ({
   setShowSidebar: (showSidebar) => set({ showSidebar }),
   setPlayMode: (playMode) => set({ playMode }),
   setConfirmAction: (confirmAction) => set({ confirmAction }),
-  setActionCountdown: (actionCountdown) => set({ actionCountdown }),
-  setDealCountdown: (dealCountdown) => set({ dealCountdown }),
+  setActionCountdown: (actionCountdown) =>
+    set({
+      actionCountdown:
+        actionCountdown === null || !Number.isFinite(actionCountdown)
+          ? null
+          : Math.max(0, Math.floor(actionCountdown)),
+    }),
+  setDealCountdown: (dealCountdown) =>
+    set({
+      dealCountdown:
+        dealCountdown === null || !Number.isFinite(dealCountdown)
+          ? null
+          : Math.max(0, Math.floor(dealCountdown)),
+    }),
   setRecentWinAmount: (recentWinAmount) => set({ recentWinAmount }),
   setFourColorDeck: (fourColorDeck) => set({ fourColorDeck }),
+  cyclePersonaCombo: () => set((s) => ({ personaComboOffset: (s.personaComboOffset + 1) % 10 })),
 }));
 
 // Selectors
@@ -133,3 +149,4 @@ export const selectActionCountdown = (state: UIStore) => state.actionCountdown;
 export const selectDealCountdown = (state: UIStore) => state.dealCountdown;
 export const selectRecentWinAmount = (state: UIStore) => state.recentWinAmount;
 export const selectFourColorDeck = (state: UIStore) => state.fourColorDeck;
+export const selectPersonaComboOffset = (state: UIStore) => state.personaComboOffset;

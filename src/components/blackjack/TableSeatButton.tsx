@@ -3,10 +3,12 @@ import { motion } from 'motion/react';
 import { Crown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { PlayerSeat, User, useGameStore } from '@/store/gameStore';
+import { useUIStore, selectPersonaComboOffset } from '@/store/uiStore';
 import { getAvatarUrl } from '@/utils/avatar';
-import proBotAvatarImg from '@/assets/images/pro_bot_avatar_1795347421727.jpg';
+import { getTableBotPersona } from '@/utils/tablePersonas';
 
 interface TableSeatButtonProps {
+  tableId?: string;
   seat: PlayerSeat;
   seatIdx: number;
   totalSeats: number;
@@ -24,17 +26,21 @@ interface TableSeatButtonProps {
   isBigBlind?: boolean;
   isFolded?: boolean;
   isWinner?: boolean;
+  /** True when the player joined mid-hand and is waiting for the next round to be dealt in */
+  isWaitingNextRound?: boolean;
   chipStack?: number;
   onClick: () => void;
+  /** Opens in-game Tip Player popover when clicking another seated player's avatar */
+  onTipClick?: () => void;
+  isTipSelected?: boolean;
 }
 
 export function TableSeatButton({
+  tableId = 'table_1',
   seat,
   seatIdx,
-  totalSeats,
   currentUser,
   isSelected,
-  actionCountdown = null,
   shakeSeats,
   isPending = false,
   isInteractionLocked = false,
@@ -45,10 +51,14 @@ export function TableSeatButton({
   isBigBlind = false,
   isFolded = false,
   isWinner = false,
+  isWaitingNextRound = false,
   chipStack,
   onClick,
+  onTipClick,
+  isTipSelected = false,
 }: TableSeatButtonProps) {
   const { onlinePlayers, isGameOwner } = useGameStore();
+  const personaComboOffset = useUIStore(selectPersonaComboOffset);
   const [imgError, setImgError] = useState(false);
 
   const isSeated = seat.userId !== null;
@@ -57,6 +67,14 @@ export function TableSeatButton({
   const onlineEntry = React.useMemo(
     () => (seat.userId ? onlinePlayers.find((p) => p.userId === seat.userId) : undefined),
     [onlinePlayers, seat.userId]
+  );
+
+  const botPersona = React.useMemo(
+    () =>
+      isBot
+        ? getTableBotPersona(tableId, seatIdx, personaComboOffset, seat.userId)
+        : null,
+    [isBot, tableId, seatIdx, personaComboOffset, seat.userId]
   );
 
   const seatStepKey = `${seatIdx}:${seat.userId ?? 'empty'}:${seat.isReady ? 'ready' : 'unready'}`;
@@ -80,13 +98,13 @@ export function TableSeatButton({
   }, [isPending]);
 
   const seatAvatar = isBot
-    ? proBotAvatarImg
+    ? botPersona?.avatar
     : getAvatarUrl(
         seat.userId || undefined,
         (isCurrentUser ? currentUser?.avatar : undefined) || onlineEntry?.avatar || seat.avatar
       );
   const seatName = isBot
-    ? 'Pro Bot'
+    ? botPersona?.name || 'Opponent'
     : (isCurrentUser ? currentUser?.name : undefined) ||
       onlineEntry?.name ||
       seat.name ||
@@ -100,15 +118,21 @@ export function TableSeatButton({
     setImgError(false);
   }, [seatAvatar]);
 
+  const canTipSeat = Boolean(isSeated && !isCurrentUser && onTipClick);
   const isStepLocked =
     lockedSeatStepRef.current === seatStepKey || lockedSeatStep === seatStepKey;
-  const isDisabled =
-    isPending ||
-    isInteractionLocked ||
-    isStepLocked ||
-    (isSeated && !isCurrentUser);
+  const isDisabled = canTipSeat
+    ? false
+    : isPending ||
+      isInteractionLocked ||
+      isStepLocked ||
+      (isSeated && !isCurrentUser);
 
   const handleSeatClick = () => {
+    if (canTipSeat && onTipClick) {
+      onTipClick();
+      return;
+    }
     if (isDisabled) return;
     if (lockedSeatStepRef.current === seatStepKey) return;
     lockedSeatStepRef.current = seatStepKey;
@@ -148,6 +172,17 @@ export function TableSeatButton({
       <motion.button
         type="button"
         aria-label={isSeated ? `Seat ${displaySeatNum} (${seatName})` : `Sit at Seat ${displaySeatNum}`}
+        title={
+          canTipSeat
+            ? `Click to tip ${seatName}`
+            : isWaitingNextRound
+            ? `${seatName} · Waiting for next round`
+            : isBot && botPersona
+            ? `${botPersona.name} · ${botPersona.styleLabel}`
+            : isSeated
+            ? seatName
+            : `Sit at Seat ${displaySeatNum}`
+        }
         disabled={isDisabled}
         onClick={handleSeatClick}
         animate={shakeSeats && !isSelected && !isSeated ? { x: [-8, 8, -8, 8, 0] } : {}}
@@ -155,14 +190,17 @@ export function TableSeatButton({
         className={cn(
           'w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] md:w-[64px] md:h-[64px] rounded-full flex items-center justify-center border-2 transition-all relative focus:outline-none focus-visible:ring-2 focus-visible:ring-[#d8b36a] disabled:cursor-default',
           isSeated
-            ? isWinner
+            ? isTipSelected
+              ? 'border-[#f5df9d] bg-[#172540] ring-2 ring-[#f5df9d]/60 shadow-[0_0_24px_rgba(245,223,157,0.65)] scale-105 cursor-pointer'
+              : isWinner
               ? 'border-[#f5df9d] bg-[#142038] shadow-[0_0_24px_rgba(216,179,106,0.65)]'
               : isActiveTurn
-              ? 'border-[#e8c67d] bg-[#142038] shadow-[0_0_22px_rgba(232,198,125,0.55)]'
+              ? 'border-[#e8c67d] bg-[#142038] ring-2 ring-[#d8b36a]/45 shadow-[0_0_22px_rgba(232,198,125,0.6)]'
               : isCurrentUser
               ? 'border-[#d8b36a]/80 bg-[#0d162a] shadow-[0_6px_18px_rgba(0,0,0,0.6)] cursor-pointer'
               : 'border-white/20 bg-[#0a1020]/90 shadow-[0_6px_18px_rgba(0,0,0,0.6)]'
             : 'border-dashed border-[#d8b36a]/30 bg-[#080d1a]/75 hover:border-[#d8b36a]/80 hover:bg-[#111a30]/90 text-slate-300 hover:text-[#f5df9d] cursor-pointer shadow-lg',
+          canTipSeat && !isTipSelected && 'cursor-pointer hover:border-[#f0d89e]/80 hover:scale-105',
           isFolded && 'opacity-50 grayscale-[40%]',
           shakeSeats && !isSelected && !isSeated && 'border-rose-400 text-rose-200 bg-rose-950/60'
         )}
@@ -181,8 +219,8 @@ export function TableSeatButton({
                 alt={seatName}
                 onError={() => setImgError(true)}
                 className={cn(
-                  'w-full h-full object-cover',
-                  isBot && 'object-top scale-[1.18]'
+                  'block w-full h-full object-cover',
+                  isBot && 'object-center scale-[1.04]'
                 )}
               />
             ) : (
@@ -195,19 +233,6 @@ export function TableSeatButton({
                 )}
               >
                 {isBot ? '♠' : seatName.charAt(0).toUpperCase()}
-              </div>
-            )}
-
-            {actionCountdown !== null && actionCountdown !== undefined && (
-              <div className="absolute inset-0 flex items-center justify-center bg-[#060912]/65 z-20">
-                <span
-                  className={cn(
-                    'font-mono tabular-nums font-black text-base sm:text-lg',
-                    actionCountdown <= 5 ? 'text-rose-400' : 'text-[#f5df9d]'
-                  )}
-                >
-                  {actionCountdown}
-                </span>
               </div>
             )}
           </div>
@@ -238,6 +263,11 @@ export function TableSeatButton({
           {isDisconnected && (
             <span className="text-[8px] font-bold uppercase tracking-wider text-amber-300 leading-none mb-0.5">
               Reconnecting
+            </span>
+          )}
+          {!isDisconnected && isWaitingNextRound && (
+            <span className="text-[8px] font-extrabold uppercase tracking-wider text-sky-300 leading-none mb-0.5 whitespace-nowrap">
+              Next Round
             </span>
           )}
           <div className="flex items-center justify-center gap-1 max-w-full">

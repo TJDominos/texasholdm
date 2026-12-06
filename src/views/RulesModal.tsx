@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { X, ShieldCheck, Trophy } from 'lucide-react';
+import { X, BookOpen, Trophy } from 'lucide-react';
 import { WinningRule, TableSettings } from '@/store/gameStore';
 import { PokerHandsShowcase } from '@/components/blackjack/PokerHandsShowcase';
 import { cn } from '@/lib/utils';
@@ -48,7 +48,7 @@ export function RulesModal({
             {isTournament ? (
               <Trophy className="w-5 h-5 text-[#f0d89e] shrink-0" />
             ) : (
-              <ShieldCheck className="w-5 h-5 text-[#d8b36a] shrink-0" />
+              <BookOpen className="w-5 h-5 text-[#d8b36a] shrink-0" />
             )}
             <div className="min-w-0">
               <h2 className="text-base font-bold text-white tracking-wide truncate">

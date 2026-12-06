@@ -26,6 +26,7 @@ export interface GameManifest {
   playerViewMode?: "private";
   /** Optional explicit v1 declaration; omitted means the room-host v1 default. */
   playerViewSchemaVersion?: 1;
+  guardedHumanActions?: string[];
   resultDefinition?: GameResultDefinition;
 }
 

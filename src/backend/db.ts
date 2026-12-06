@@ -1,7 +1,7 @@
 import { Table, User } from '../store/gameStore';
 import { systemConfig } from '../config/systemConfig';
 
-export const DEFAULT_GAME_COINS = 5000;
+export const DEFAULT_GAME_COINS = 1000;
 export const DEFAULT_CUSTOM_TABLE_MAX_HOSTING_TIME_MS = 5 * 60 * 1000; // 5 minutes default max idle hosting time
 
 export function createSystemTable(tableNumber: number): Table {

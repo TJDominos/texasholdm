@@ -1,20 +1,23 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Royal Hold'em — Run Locally
 
-# Run and deploy your AI Studio app
+**Prerequisites:** Node.js 20+
 
-This contains everything you need to run your app locally.
-
-View your app in AI Studio: https://ai.studio/apps/c7906310-208f-440b-9baa-4cb2b7342d14
-
-## Run Locally
-
-**Prerequisites:**  Node.js
-
+## Development Mode (Recommended)
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
+2. Start the full-stack server (Express Room Host + WebSocket + Vite):
    `npm run dev`
+3. Open `http://localhost:3000` in your browser.
+
+> **Important:**
+> - Always start with `npm run dev` (not bare `npx vite`), because gameplay requires the authoritative Room Host API (`/api/match`, `/ws/room/:roomId`) served by `server.ts`.
+> - Do **not** put an empty `VITE_RANDSEED_GAME_ID=` in `.env` or `.env.local` (leave it commented out for local play).
+
+## Production Build Locally
+
+1. Build client and server bundles:
+   `npm run build`
+2. Start the production server:
+   `npm start`
+3. Open `http://localhost:3000` (or set `APP_PORT=3001` / `--port 3001` if port 3000 is occupied).

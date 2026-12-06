@@ -2,6 +2,42 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      (function () {
+        try {
+          if (typeof URL !== "undefined" && URL.prototype && typeof URL.prototype.startsWith !== "function") {
+            Object.defineProperty(URL.prototype, "startsWith", {
+              value: function (search, pos) {
+                return String(this && this.href ? this.href : this).startsWith(String(search), pos);
+              },
+              writable: true,
+              configurable: true,
+              enumerable: false
+            });
+          }
+        } catch (e) {}
+        try {
+          var desc = Object.getOwnPropertyDescriptor(window, "WebSocket");
+          if ((!desc || desc.configurable || (desc.writable && !desc.get)) && typeof window.WebSocket === "function" && !window.WebSocket.__royalHoldemWsCompatWrapped) {
+            var NativeWS = window.WebSocket;
+            var WrappedWS = function (url, protocols) {
+              var normalized = typeof url === "string" ? url : (url && typeof url.href === "string" ? url.href : String(url));
+              return arguments.length >= 2 && protocols !== undefined
+                ? new NativeWS(normalized, protocols)
+                : new NativeWS(normalized);
+            };
+            WrappedWS.prototype = NativeWS.prototype;
+            Object.setPrototypeOf(WrappedWS, NativeWS);
+            Object.defineProperty(WrappedWS, "__royalHoldemWsCompatWrapped", { value: true, enumerable: false });
+            if (desc && !desc.configurable) {
+              window.WebSocket = WrappedWS;
+            } else {
+              Object.defineProperty(window, "WebSocket", { value: WrappedWS, writable: true, configurable: true, enumerable: false });
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

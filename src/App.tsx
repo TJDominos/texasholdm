@@ -25,11 +25,14 @@ function GameLayout() {
     activeTableId,
     unlockedTableIds,
     recentPrivateSettlements,
+    roomStatus,
+    hasReceivedRoomSnapshot,
     verifyTableCode,
     unlockTableBalance,
     leaveTable,
     closeTable,
-    syncStateFromServer
+    syncStateFromServer,
+    reconnectRoom,
   } = useGameStore();
   const navigate = useNavigate();
   const routeState = useLocation();
@@ -41,6 +44,8 @@ function GameLayout() {
   const [activeSettlementToast, setActiveSettlementToast] = useState<PrivateSessionSettlement | null>(null);
   const seenSettlementIdsRef = useRef<Set<string>>(new Set());
   const initializedSettlementRef = useRef(false);
+  const hasResolvedInitialResumeRef = useRef(false);
+  const userNavigatedManuallyRef = useRef(false);
 
   useEffect(() => {
     if (!Array.isArray(recentPrivateSettlements)) return;
@@ -113,21 +118,72 @@ function GameLayout() {
     login('Player');
   }, [login]);
 
-  // Re-sync from existing RoomClient snapshot when tab regains focus/visibility
+  // Re-sync from server when tab regains focus/visibility or network returns
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        syncStateFromServer();
+        void syncStateFromServer(true);
+      }
+    };
+    const handleOnline = () => {
+      const latestStatus = useGameStore.getState().roomStatus;
+      if (latestStatus === 'error' || latestStatus === 'closed' || latestStatus === 'idle') {
+        void reconnectRoom();
+      } else {
+        void syncStateFromServer(true);
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
     };
-  }, [syncStateFromServer]);
+  }, [syncStateFromServer, reconnectRoom]);
+
+  // Auto-resume player's active seated table once after first authoritative room snapshot arrives
+  useEffect(() => {
+    if (hasResolvedInitialResumeRef.current || userNavigatedManuallyRef.current) return;
+    if (roomStatus !== 'connected' || !hasReceivedRoomSnapshot) return;
+    if (!currentUser || currentUser.id === 'connecting_player') return;
+    const liveTables = Object.values(tables).filter(
+      (t) => t.status !== 'closed' && t.status !== 'closing'
+    );
+    if (liveTables.length === 0) return;
+
+    hasResolvedInitialResumeRef.current = true;
+    if (routeState.routePath !== '/') return;
+
+    const mySeatedTables = liveTables.filter((t) =>
+      t.seats.some((s) => s.userId === currentUser.id)
+    );
+    if (mySeatedTables.length === 0) return;
+
+    const resumeTarget =
+      mySeatedTables.find(
+        (t) =>
+          t.status === 'playing' &&
+          t.seats.some((s) => s.userId === currentUser.id && s.hand !== null)
+      ) ||
+      mySeatedTables.find((t) => t.status === 'playing') ||
+      mySeatedTables[0];
+
+    if (resumeTarget) {
+      observeTable(resumeTarget.id);
+      navigate(`/t/${resumeTarget.id}`, { replace: true });
+    }
+  }, [
+    roomStatus,
+    hasReceivedRoomSnapshot,
+    currentUser,
+    tables,
+    routeState.routePath,
+    observeTable,
+    navigate,
+  ]);
 
   const isTableLockedForUser = (tableId: string): boolean => {
     const t = tables[tableId];
@@ -196,6 +252,7 @@ function GameLayout() {
   };
 
   const handleNavigate = (view: string, tableId?: string): boolean => {
+    userNavigatedManuallyRef.current = true;
     const pathMatch = routeState.routePath.match(/^\/t\/([\w_-]+)/);
     const currentUrlTableId = pathMatch?.[1] || activeTableId;
     const isLeavingCurrentTable =
@@ -237,6 +294,7 @@ function GameLayout() {
   const activeTables = Object.values(tables).filter(t => t.status !== 'closed' && t.status !== 'closing');
 
   const proceedToTable = (id: string) => {
+    userNavigatedManuallyRef.current = true;
     const pathMatch = routeState.routePath.match(/^\/t\/([\w_-]+)/);
     const currentUrlTableId = pathMatch?.[1] || activeTableId;
 

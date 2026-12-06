@@ -1,7 +1,10 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
+import {ensureWebSocketUrlCompat} from './lib/randseed/wsCompat';
 import App from './App.tsx';
 import './index.css';
+
+ensureWebSocketUrlCompat();
 
 if (typeof window !== 'undefined') {
   const isBrowserExtensionError = (source?: unknown, stack?: unknown, message?: unknown): boolean => {

@@ -4,19 +4,84 @@ import { cn } from '@/lib/utils';
 import { PlayingCard as PlayingCardType } from '@/store/gameStore';
 import { useUIStore, selectFourColorDeck } from '@/store/uiStore';
 import { soundManager } from '@/lib/sounds';
-import { CARD_DEAL_STEP_MS, CARD_DEAL_STEP_SEC } from './DelayedScore';
-import championshipCardBackImg from '@/assets/images/championship_card_back_1795347422221.jpg';
+import { CARD_DEAL_STEP_MS, CARD_DEAL_STEP_SEC, CARD_FLIGHT_SEC } from './DelayedScore';
 
 export interface PlayingCardProps {
   card: PlayingCardType;
   index?: number;
   globalDelayIndex?: number;
+  /** Exact casino-choreographed delay in seconds; overrides globalDelayIndex when provided */
+  customDelaySec?: number;
+  /** Optional relative deck origin vector for authentic dealer-to-seat card pitch */
+  dealFrom?: { x: number | string; y: number | string };
   size?: 'sm' | 'md' | 'lg';
   pan?: number;
   overlap?: boolean;
   isHighlighted?: boolean;
   isDimmed?: boolean;
   className?: string;
+}
+
+/**
+ * Minimalist Gold Bracelet Card Back — crisp interlocking circular ring lines
+ * on deep midnight sapphire felt, keeping the table clean and uncluttered.
+ */
+export function CardBackArt({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 100 140"
+      className={cn('w-full h-full block select-none pointer-events-none', className)}
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <defs>
+        <radialGradient id="cbSapphireBg" cx="50%" cy="45%" r="72%">
+          <stop offset="0%" stopColor="#142240" />
+          <stop offset="100%" stopColor="#081022" />
+        </radialGradient>
+        <linearGradient id="cbGoldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#f5e1a4" />
+          <stop offset="50%" stopColor="#d8b36a" />
+          <stop offset="100%" stopColor="#b08438" />
+        </linearGradient>
+      </defs>
+
+      {/* Deep Midnight Sapphire Surface */}
+      <rect width="100" height="140" rx="6" fill="url(#cbSapphireBg)" />
+
+      {/* Minimalist Hairline Gold Frame */}
+      <rect
+        x="6.5"
+        y="6.5"
+        width="87"
+        height="127"
+        rx="4"
+        fill="none"
+        stroke="url(#cbGoldStroke)"
+        strokeWidth="1.2"
+        opacity="0.78"
+      />
+
+      {/* Simple Interlocking Gold Bracelet Circular Ring Lines */}
+      <g fill="none" stroke="url(#cbGoldStroke)" strokeLinecap="round">
+        {/* Outer delicate bracelet halo */}
+        <circle cx="50" cy="70" r="27" strokeWidth="1.2" opacity="0.42" />
+        <circle cx="50" cy="70" r="22.5" strokeWidth="1.8" opacity="0.92" />
+
+        {/* Vertical interlocking bracelet link rings */}
+        <circle cx="50" cy="40" r="10.5" strokeWidth="1.5" opacity="0.82" />
+        <circle cx="50" cy="100" r="10.5" strokeWidth="1.5" opacity="0.82" />
+
+        {/* Central interlocking infinity-ring clasp */}
+        <circle cx="43.5" cy="70" r="11" strokeWidth="1.6" opacity="0.95" />
+        <circle cx="56.5" cy="70" r="11" strokeWidth="1.6" opacity="0.95" />
+
+        {/* Subtle end clasp accents */}
+        <circle cx="50" cy="24" r="2.2" strokeWidth="1.2" opacity="0.65" />
+        <circle cx="50" cy="116" r="2.2" strokeWidth="1.2" opacity="0.65" />
+      </g>
+    </svg>
+  );
 }
 
 export function getChampionshipSuitColor(suit: string, fourColorDeck: boolean): string {
@@ -113,6 +178,8 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   card,
   index = 0,
   globalDelayIndex = 0,
+  customDelaySec,
+  dealFrom,
   size = 'md',
   pan = 0,
   overlap = true,
@@ -121,28 +188,46 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   className,
 }) => {
   const fourColorDeck = useUIStore(selectFourColorDeck);
-  const mountDelayRef = useRef(globalDelayIndex);
+  const [hasLanded, setHasLanded] = React.useState(false);
+  const effectiveDelaySec =
+    typeof customDelaySec === 'number'
+      ? Math.max(0, customDelaySec)
+      : Math.max(0, globalDelayIndex * CARD_DEAL_STEP_SEC);
+  const mountDelaySecRef = useRef(effectiveDelaySec);
+  const mountDelayMsRef = useRef(
+    typeof customDelaySec === 'number'
+      ? Math.round(Math.max(0, customDelaySec) * 1000)
+      : Math.round(Math.max(0, globalDelayIndex) * CARD_DEAL_STEP_MS)
+  );
   const mountPanRef = useRef(pan);
 
   useEffect(() => {
-    const timeout = setTimeout(() => {
+    const soundTimer = setTimeout(() => {
       soundManager.playCardDeal(mountPanRef.current);
-    }, mountDelayRef.current * CARD_DEAL_STEP_MS);
-    return () => clearTimeout(timeout);
+    }, mountDelayMsRef.current);
+    const landTimer = setTimeout(() => {
+      setHasLanded(true);
+    }, mountDelayMsRef.current + Math.round(CARD_FLIGHT_SEC * 1000) + 40);
+    return () => {
+      clearTimeout(soundTimer);
+      clearTimeout(landTimer);
+    };
   }, []);
 
-  const dealStartX = `${Math.round(12 - pan * 14)}vw`;
+  const dealStartX = dealFrom ? dealFrom.x : `${Math.round(8 - pan * 12)}vw`;
+  const dealStartY = dealFrom ? dealFrom.y : -88;
 
+  // +10% larger card dimensions across all sizes
   const sizeClasses = {
-    sm: 'w-[40px] h-[58px] sm:w-[48px] sm:h-[70px] md:w-[54px] md:h-[78px]',
-    md: 'w-[46px] h-[66px] sm:w-[54px] sm:h-[78px] md:w-[62px] md:h-[90px] lg:w-[68px] lg:h-[98px]',
-    lg: 'w-[52px] h-[74px] sm:w-[64px] sm:h-[92px] md:w-[72px] md:h-[104px] lg:w-[80px] lg:h-[116px]',
+    sm: 'w-[44px] h-[64px] sm:w-[53px] sm:h-[77px] md:w-[60px] md:h-[86px]',
+    md: 'w-[51px] h-[73px] sm:w-[60px] sm:h-[86px] md:w-[68px] md:h-[99px] lg:w-[75px] lg:h-[108px]',
+    lg: 'w-[57px] h-[81px] sm:w-[70px] sm:h-[101px] md:w-[79px] md:h-[114px] lg:w-[88px] lg:h-[128px]',
   };
 
   const overlapClasses = {
-    sm: '-ml-[13px] sm:-ml-[15px]',
-    md: '-ml-[14px] sm:-ml-[16px] md:-ml-[18px]',
-    lg: '-ml-[12px] sm:-ml-[14px]',
+    sm: '-ml-[14px] sm:-ml-[16px]',
+    md: '-ml-[15px] sm:-ml-[17px] md:-ml-[20px]',
+    lg: '-ml-[13px] sm:-ml-[15px]',
   };
 
   const colorClass = getChampionshipSuitColor(card.suit, fourColorDeck);
@@ -152,20 +237,23 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
 
   return (
     <motion.div
-      initial={{ x: dealStartX, y: -96, opacity: 0, scale: 0.78 }}
+      initial={{ x: dealStartX, y: dealStartY, opacity: 0, scale: 0.72, rotate: -9 }}
       animate={{
         x: 0,
         y: isHighlighted ? -6 : 0,
         opacity: isDimmed ? 0.42 : 1,
         scale: isHighlighted ? 1.05 : 1,
+        rotate: 0,
       }}
-      transition={{
-        delay: mountDelayRef.current * CARD_DEAL_STEP_SEC,
-        type: 'spring',
-        stiffness: 260,
-        damping: 24,
-        mass: 0.75,
-      }}
+      transition={
+        hasLanded
+          ? { delay: 0, duration: 0.24, ease: [0.22, 1, 0.36, 1] }
+          : {
+              delay: mountDelaySecRef.current,
+              duration: CARD_FLIGHT_SEC,
+              ease: [0.22, 1, 0.36, 1],
+            }
+      }
       className={cn(
         'rounded-[9px] bg-gradient-to-b from-[#ffffff] via-[#fdfbf6] to-[#f4efe4] border shadow-[0_10px_24px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.95)] flex flex-col justify-between shrink-0 select-none relative overflow-hidden transition-shadow',
         isHighlighted
@@ -178,13 +266,8 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
     >
       {card.isHidden ? (
         <div className="w-full h-full p-[2px] bg-[#f8f5ed]">
-          <div className="w-full h-full rounded-[6px] overflow-hidden bg-[#0a1326] relative">
-            <img
-              src={championshipCardBackImg}
-              alt="Championship poker card back"
-              draggable={false}
-              className="w-full h-full object-cover scale-[1.08] select-none pointer-events-none"
-            />
+          <div className="w-full h-full rounded-[6px] overflow-hidden bg-[#081022] relative">
+            <CardBackArt />
           </div>
         </div>
       ) : (
@@ -203,15 +286,15 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
               className={cn(
                 'font-black tracking-tighter leading-[0.95]',
                 card.value === '10'
-                  ? 'text-[11px] sm:text-[13px] md:text-[15px]'
-                  : 'text-[12px] sm:text-[15px] md:text-[17px]'
+                  ? 'text-[12px] sm:text-[14px] md:text-[16px]'
+                  : 'text-[13px] sm:text-[16px] md:text-[18px]'
               )}
             >
               {card.value}
             </span>
             <SuitVector
               suit={card.suit}
-              className="w-[9px] h-[9px] sm:w-[11px] sm:h-[11px] mt-[1px]"
+              className="w-[10px] h-[10px] sm:w-[12px] sm:h-[12px] mt-[1px]"
             />
           </div>
 
@@ -238,17 +321,17 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
             )}
           </div>
 
-          {/* Bottom-Right Mirrored Broadcast Index (Hidden on ultra-tiny cards to avoid crowding) */}
+          {/* Bottom-Right Mirrored Broadcast Index */}
           <div className="relative z-10 hidden sm:flex flex-col items-center self-end rotate-180 leading-none opacity-85">
             <span
               className={cn(
                 'font-black tracking-tighter leading-[0.95]',
-                card.value === '10' ? 'text-[10px] md:text-[12px]' : 'text-[11px] md:text-[13px]'
+                card.value === '10' ? 'text-[11px] md:text-[13px]' : 'text-[12px] md:text-[14px]'
               )}
             >
               {card.value}
             </span>
-            <SuitVector suit={card.suit} className="w-[8px] h-[8px] md:w-[9px] md:h-[9px] mt-[1px]" />
+            <SuitVector suit={card.suit} className="w-[9px] h-[9px] md:w-[10px] md:h-[10px] mt-[1px]" />
           </div>
         </div>
       )}
