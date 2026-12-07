@@ -34,7 +34,18 @@ export function ActiveTurnHUD({
   autoDeal = false,
   onAutoDealToggle,
 }: ActiveTurnHUDProps) {
-  const { fold, check, call, raise, allIn, tables, currentUser } = useGameStore();
+  const {
+    fold,
+    check,
+    call,
+    raise,
+    allIn,
+    tables,
+    currentUser,
+    roomStatus,
+    isMatchTransitioning,
+    isActionPending,
+  } = useGameStore();
   const table = tables[tableId];
   const holdem = table?.holdem;
 
@@ -76,36 +87,31 @@ export function ActiveTurnHUD({
     }
   }, [currentStepKey, lockedStep]);
 
+  const isRoomLocked =
+    roomStatus !== 'connected' || isMatchTransitioning || isActionPending;
   const isStepLocked =
-    lockedStepKeyRef.current === currentStepKey || lockedStep?.key === currentStepKey;
+    isRoomLocked ||
+    lockedStepKeyRef.current === currentStepKey ||
+    lockedStep?.key === currentStepKey;
   const pendingAction = lockedStep?.key === currentStepKey ? lockedStep.action : null;
 
   const runAction = async (label: string, fn: () => Promise<{ ok?: boolean } | unknown>) => {
-    if (lockedStepKeyRef.current === currentStepKey) return;
+    if (isRoomLocked || lockedStepKeyRef.current === currentStepKey) return;
     lockedStepKeyRef.current = currentStepKey;
     setLockedStep({ key: currentStepKey, action: label });
     soundManager.playClick();
-
-    const fallbackTimer = setTimeout(() => {
-      if (lockedStepKeyRef.current === currentStepKey) {
-        lockedStepKeyRef.current = null;
-        setLockedStep((cur) => (cur?.key === currentStepKey ? null : cur));
-      }
-    }, 5000);
 
     try {
       const res = await fn();
       const explicitlyFailed =
         res && typeof res === 'object' && 'ok' in res && (res as { ok?: boolean }).ok === false;
       if (explicitlyFailed) {
-        clearTimeout(fallbackTimer);
         if (lockedStepKeyRef.current === currentStepKey) {
           lockedStepKeyRef.current = null;
         }
         setLockedStep((cur) => (cur?.key === currentStepKey ? null : cur));
       }
     } catch {
-      clearTimeout(fallbackTimer);
       if (lockedStepKeyRef.current === currentStepKey) {
         lockedStepKeyRef.current = null;
       }

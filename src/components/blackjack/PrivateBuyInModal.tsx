@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Coins, Loader2, ShieldCheck, AlertCircle } from 'lucide-react';
-import type { Table } from '@/store/gameStore';
+import { useGameStore, type Table } from '@/store/gameStore';
 
 interface PrivateBuyInModalProps {
   table: Table;
@@ -35,12 +35,18 @@ export function PrivateBuyInModal({
     setError(null);
   }, [table.id, mode, defaultBuyIn, minAmount]);
 
+  const { roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending } =
+    useGameStore();
+  const isRoomUnavailable =
+    roomStatus !== 'connected' || !hasReceivedRoomSnapshot || isMatchTransitioning;
+  const isActionLocked = submitting || isActionPending || isRoomUnavailable;
+
   const parsedAmount = Math.max(0, Math.floor(Number(amountStr) || 0));
   const canAffordMin = maxAmount >= minAmount;
   const isValid = canAffordMin && parsedAmount >= minAmount && parsedAmount <= maxAmount;
 
   const handleSubmit = async () => {
-    if (submitting) return;
+    if (isActionLocked) return;
     if (!canAffordMin) {
       setError(`You need at least ${minAmount.toLocaleString()} Coins in your wallet to buy in.`);
       return;
@@ -142,19 +148,19 @@ export function PrivateBuyInModal({
               inputMode="numeric"
               min={minAmount}
               max={maxAmount}
-              disabled={submitting || !canAffordMin}
+              disabled={isActionLocked || !canAffordMin}
               value={amountStr}
               onChange={(e) => {
                 setAmountStr(e.target.value);
                 setError(null);
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && isValid && !submitting) {
+                if (e.key === 'Enter' && isValid && !isActionLocked) {
                   e.preventDefault();
                   void handleSubmit();
                 }
               }}
-              className="w-full px-4 py-3 rounded-xl bg-black/50 border border-amber-400/40 text-amber-300 font-mono text-xl font-bold focus:outline-none focus:border-[#d4af37]"
+              className="w-full px-4 py-3 rounded-xl bg-black/50 border border-amber-400/40 text-amber-300 font-mono text-xl font-bold focus:outline-none focus:border-[#d4af37] disabled:opacity-50"
             />
             {presets.length > 0 && (
               <div className="grid grid-cols-4 gap-2 pt-0.5">
@@ -162,12 +168,12 @@ export function PrivateBuyInModal({
                   <button
                     key={p.label}
                     type="button"
-                    disabled={submitting}
+                    disabled={isActionLocked}
                     onClick={() => {
                       setAmountStr(String(p.value));
                       setError(null);
                     }}
-                    className="py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+                    className="py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {p.label}
                   </button>
@@ -202,14 +208,19 @@ export function PrivateBuyInModal({
             </button>
             <button
               type="button"
-              disabled={submitting || !isValid}
+              disabled={isActionLocked || !isValid}
               onClick={() => void handleSubmit()}
-              className="px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-[#090d0b] bg-[#e5c158] hover:bg-[#f5d97e] disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-[#090d0b] bg-[#e5c158] hover:bg-[#f5d97e] disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2 cursor-pointer"
             >
-              {submitting ? (
+              {submitting || isActionPending ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Processing...</span>
+                </>
+              ) : isRoomUnavailable ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>{roomStatus === 'reconnecting' ? 'Reconnecting...' : 'Syncing...'}</span>
                 </>
               ) : (
                 <span>{mode === 'sit' ? 'Buy In & Sit' : 'Add Table Chips'}</span>

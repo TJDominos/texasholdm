@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ensureWebSocketUrlCompat } from "../../lib/randseed/wsCompat";
 import { royalBlackjackGameServer } from "./roomServer";
+import { computeActionGuardFromNormalizedState } from "./actionGuard";
 import { mapAllRoomTablesFromSnapshot, unwrapOnlineRoomState } from "../../store/game/snapshotMapper";
 
 test("wsCompat installs non-enumerable URL.prototype.startsWith and normalizes WebSocket args", () => {
@@ -213,9 +214,12 @@ test("offline disconnect & page-refresh reconnect restores active hand, private 
     "Reconnecting player's own hole cards must be unmasked"
   );
 
-  // Perform a live Hold'em action right after reconnecting
+  // Perform a live Hold'em action right after reconnecting using a guard derived synchronously from the reconnected snapshot
   const toCall = Math.max(0, (state.holdem?.currentBet || 0) - (state.seats[0].hand?.streetBet || 0));
   const actionType = toCall > 0 ? "call" : "check";
+  const turnAction = { action: actionType, tableId: "table_1", seatIndex: 0 };
+  const turnGuard = computeActionGuardFromNormalizedState(unwrapped, playerId, turnAction);
+  assert.ok(turnGuard, `Reconnected snapshot must synchronously generate a valid turn guard for ${actionType}`);
   const actRes = await royalBlackjackGameServer.tick(
     {
       tick: t + 1,
@@ -224,7 +228,7 @@ test("offline disconnect & page-refresh reconnect restores active hand, private 
         {
           playerId,
           actionId: "a_resume_act",
-          data: { action: actionType, tableId: "table_1", seatIndex: 0 } as any,
+          data: { ...turnAction, actionGuard: turnGuard } as any,
         },
       ],
       commands: [],

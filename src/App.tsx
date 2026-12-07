@@ -31,7 +31,6 @@ function GameLayout() {
     unlockTableBalance,
     leaveTable,
     closeTable,
-    syncStateFromServer,
     reconnectRoom,
   } = useGameStore();
   const navigate = useNavigate();
@@ -118,31 +117,20 @@ function GameLayout() {
     login('Player');
   }, [login]);
 
-  // Re-sync from server when tab regains focus/visibility or network returns
+  // Reconnect room automatically if browser regains network while disconnected
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return;
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        void syncStateFromServer(true);
-      }
-    };
+    if (typeof window === 'undefined') return;
     const handleOnline = () => {
       const latestStatus = useGameStore.getState().roomStatus;
       if (latestStatus === 'error' || latestStatus === 'closed' || latestStatus === 'idle') {
         void reconnectRoom();
-      } else {
-        void syncStateFromServer(true);
       }
     };
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
     window.addEventListener('online', handleOnline);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [syncStateFromServer, reconnectRoom]);
+  }, [reconnectRoom]);
 
   // Auto-resume player's active seated table once after first authoritative room snapshot arrives
   useEffect(() => {

@@ -2,6 +2,7 @@ import {
   royalBlackjackGameServer,
   type RoyalBlackjackRoomState,
 } from "@/backend/royalBlackjackRoomServer";
+import { computeActionGuardFromNormalizedState } from "@/backend/room/actionGuardAll";
 import { ROYAL_BLACKJACK_RULES_VERSION } from "@/backend/platformContract";
 import type {
   ArchiveHistoryEntry,
@@ -331,11 +332,12 @@ class LocalSimRoomHost {
         this.state.lastDailyClaimDayByPlayer = { ...(this.state.lastDailyClaimDayByPlayer || {}), [SIM_PLAYER_ID]: savedDailyClaimDay };
       }
 
+      const syncGuard = computeActionGuardFromNormalizedState(this.state, SIM_PLAYER_ID, { action: "sync_profile", name: SIM_PLAYER_NAME });
       const syncTick = await royalBlackjackGameServer.tick(
         {
           tick: ++this.tick,
           elapsedSeconds: this.getElapsedSeconds(),
-          inputs: [{ playerId: SIM_PLAYER_ID, data: { action: "sync_profile", name: SIM_PLAYER_NAME } }],
+          inputs: [{ playerId: SIM_PLAYER_ID, data: { action: "sync_profile", name: SIM_PLAYER_NAME, ...(syncGuard ? { actionGuard: syncGuard } : {}) } }],
         },
         this.state,
         [SIM_PLAYER_ID]
@@ -364,17 +366,11 @@ class LocalSimRoomHost {
   public async sendAction(
     action: Record<string, JsonValue>
   ): Promise<{ ok: boolean; code?: string; error?: string }> {
-    if (!this.started || !this.state) {
-      await this.connect();
-    }
+    if (!this.started || !this.state) await this.connect();
 
     return this.enqueue(async () => {
       if (!this.state) {
-        return {
-          ok: false,
-          code: "NOT_CONNECTED",
-          error: "Simulated room host is not initialized.",
-        };
+        return { ok: false, code: "NOT_CONNECTED", error: "Simulated room host is not initialized." };
       }
 
       const clientReqId =
@@ -383,7 +379,11 @@ class LocalSimRoomHost {
           : `sim_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
       const actionId = `act_${clientReqId}`;
-      const payload: Record<string, JsonValue> = { ...action, clientReqId };
+      const freshGuard = computeActionGuardFromNormalizedState(this.state, SIM_PLAYER_ID, action as Record<string, unknown>);
+      if (!freshGuard) {
+        return { ok: false, code: "ACTION_PRECONDITION_FAILED", error: "Action precondition is no longer valid on current room state." };
+      }
+      const payload: Record<string, JsonValue> = { ...action, clientReqId, actionGuard: freshGuard };
 
       const expectedTick = this.tick;
       this.tick += 1;
@@ -392,13 +392,7 @@ class LocalSimRoomHost {
         {
           tick: this.tick,
           elapsedSeconds: this.getElapsedSeconds(),
-          inputs: [
-            {
-              playerId: SIM_PLAYER_ID,
-              data: payload as Parameters<typeof royalBlackjackGameServer.tick>[0]["inputs"][number]["data"],
-              actionId,
-            },
-          ],
+          inputs: [{ playerId: SIM_PLAYER_ID, data: payload as Parameters<typeof royalBlackjackGameServer.tick>[0]["inputs"][number]["data"], actionId }],
         },
         this.state,
         roster

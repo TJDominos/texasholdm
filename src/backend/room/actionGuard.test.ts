@@ -2,9 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { royalBlackjackGameServer } from "./roomServer";
 import { validateGameManifest } from "../serverSdk/validators";
-import { ACTION_PRECONDITION_FAILED_CODE } from "./actionGuard";
+import {
+  ACTION_GUARD_PATTERN,
+  ACTION_PRECONDITION_FAILED_CODE,
+  ALL_GUARDED_HUMAN_ACTIONS,
+  computeActionGuardFromNormalizedState,
+  isValidActionGuardFormat,
+  normalizeActionResultCode,
+} from "./actionGuard";
 import { mapAllRoomTablesFromSnapshot, unwrapOnlineRoomState } from "../../store/game/snapshotMapper";
 import type { RoyalBlackjackRoomState } from "./types";
+
+function assertPlatformGuardFormat(guard: string | null | undefined, label: string): asserts guard is string {
+  assert.ok(typeof guard === "string" && guard.length > 0, `${label} must be present`);
+  const byteLen = Buffer.byteLength(guard, "utf8");
+  assert.ok(byteLen >= 1 && byteLen <= 128, `${label} byte length (${byteLen}) must be 1..128`);
+  assert.match(guard, ACTION_GUARD_PATTERN, `${label} must only contain ASCII [A-Za-z0-9._:-]`);
+  assert.equal(isValidActionGuardFormat(guard), true);
+}
 
 const clone = <T>(val: T): T => JSON.parse(JSON.stringify(val));
 
@@ -53,9 +68,14 @@ function assertCoreTableUnchanged(
   }
 }
 
-test("manifest declares guardedHumanActions ['join_seat', 'place_bets'] and passes validator", async () => {
+test("manifest declares ALL human actions in guardedHumanActions and passes validator", async () => {
   const manifest = await royalBlackjackGameServer.manifest();
-  assert.deepEqual(manifest.guardedHumanActions, ["join_seat", "place_bets"]);
+  assert.deepEqual(manifest.guardedHumanActions, [...ALL_GUARDED_HUMAN_ACTIONS]);
+  assert.ok(manifest.guardedHumanActions?.includes("join_seat"));
+  assert.ok(manifest.guardedHumanActions?.includes("place_bets"));
+  assert.ok(manifest.guardedHumanActions?.includes("call"));
+  assert.ok(manifest.guardedHumanActions?.includes("buy_coins"));
+  assert.ok(manifest.guardedHumanActions?.includes("leave_seat"));
   assert.doesNotThrow(() => validateGameManifest(manifest));
   assert.throws(
     () => validateGameManifest({ ...manifest, guardedHumanActions: ["join_seat", "join_seat"] }),
@@ -82,8 +102,12 @@ test("join_seat validates actionGuard before any state mutation and blocks stale
 
   const seat0Guard = getMappedTable(join2.playerViews, p1).actionGuards?.joinSeatBySeat?.["0"];
   const seat1Guard = getMappedTable(join2.playerViews, p1).actionGuards?.joinSeatBySeat?.["1"];
-  assert.ok(seat0Guard && seat1Guard);
+  assertPlatformGuardFormat(seat0Guard, "join_seat seat 0 guard");
+  assertPlatformGuardFormat(seat1Guard, "join_seat seat 1 guard");
   assert.equal(getMappedTable(join2.playerViews, p2).actionGuards?.joinSeatBySeat?.["0"], seat0Guard);
+  assert.equal(isValidActionGuardFormat("sit|v1|table_1|s0|mregular"), false);
+  assert.equal(isValidActionGuardFormat("deal:v1:table_1:r0:pbetting:s0,1"), false);
+  assert.equal(isValidActionGuardFormat("a".repeat(129)), false);
 
   // 1. Missing actionGuard -> ACTION_PRECONDITION_FAILED & zero state mutation
   state.disconnectedAtElapsedSec = { [p1]: 0 };
@@ -169,7 +193,7 @@ test("place_bets validates original round, phase, and seat before any mutation",
   ]);
   state = res.state;
   const bettingDealGuard = getMappedTable(res.playerViews, p1).actionGuards?.placeBets;
-  assert.ok(bettingDealGuard);
+  assertPlatformGuardFormat(bettingDealGuard, "place_bets betting guard");
 
   // 1. Missing actionGuard -> ACTION_PRECONDITION_FAILED & zero mutation
   const beforeMissing = clone(state);
@@ -224,7 +248,8 @@ test("place_bets validates original round, phase, and seat before any mutation",
 
   // 5. Fresh settled guard succeeds and deals next round
   const settledDealGuard = getMappedTable(res.playerViews, p1).actionGuards?.placeBets;
-  assert.ok(settledDealGuard && settledDealGuard !== bettingDealGuard);
+  assertPlatformGuardFormat(settledDealGuard, "place_bets settled guard");
+  assert.notEqual(settledDealGuard, bettingDealGuard);
   res = await runTick(state, 7, [p1], [
     { playerId: p1, actionId: "deal_fresh_settled", data: { action: "place_bets", tableId: "table_1", seatIndices: [0], amount: 10, actionGuard: settledDealGuard } },
   ]);
@@ -248,29 +273,32 @@ test("tournament table rejects late join_seat with ACTION_PRECONDITION_FAILED on
   }
 
   const tourneyId = "table_tourney_guard";
+  const createPayload = {
+    action: "create_table" as const,
+    tableId: tourneyId,
+    liquidity: 0,
+    playerName: "P1",
+    settings: {
+      name: "Guard Cup",
+      mode: "tournament" as const,
+      minBet: 10,
+      maxBet: 100,
+      seatsCount: 5,
+      currency: "Gcoin",
+      isPrivate: false,
+      entryFee: 0,
+      initialChips: 1000,
+      maxRounds: 3,
+      prizeDistribution: [100],
+    },
+  };
+  const createGuard = computeActionGuardFromNormalizedState(state, p1, createPayload);
+  assertPlatformGuardFormat(createGuard, "create_table guard");
   let res = await runTick(state, 1, players, [
     {
       playerId: p1,
       actionId: "create_tourney",
-      data: {
-        action: "create_table",
-        tableId: tourneyId,
-        liquidity: 0,
-        playerName: "P1",
-        settings: {
-          name: "Guard Cup",
-          mode: "tournament",
-          minBet: 10,
-          maxBet: 100,
-          seatsCount: 5,
-          currency: "Gcoin",
-          isPrivate: false,
-          entryFee: 0,
-          initialChips: 1000,
-          maxRounds: 3,
-          prizeDistribution: [100],
-        },
-      },
+      data: { ...createPayload, actionGuard: createGuard },
     },
   ]);
   state = res.state;
@@ -308,4 +336,46 @@ test("tournament table rejects late join_seat with ACTION_PRECONDITION_FAILED on
   assert.equal(res.actionResults?.[0]?.status, "rejected");
   assert.equal(res.actionResults?.[0]?.code, ACTION_PRECONDITION_FAILED_CODE);
   assertCoreTableUnchanged(beforeLateSit, res.state, tourneyId);
+});
+
+test("normalizeActionResultCode enforces 1..128 byte [A-Za-z0-9._:-] format for rejected actionResults", async () => {
+  assert.equal(normalizeActionResultCode("INVALID_AMOUNT"), "INVALID_AMOUNT");
+  assert.equal(normalizeActionResultCode("ACTION_PRECONDITION_FAILED"), "ACTION_PRECONDITION_FAILED");
+  assert.equal(normalizeActionResultCode(""), undefined);
+  assert.equal(normalizeActionResultCode("   "), undefined);
+  assert.equal(normalizeActionResultCode(undefined), undefined);
+
+  const sanitizedExternal = normalizeActionResultCode("payment failed: card/declined! 支付失败");
+  assert.ok(sanitizedExternal);
+  assertPlatformGuardFormat(sanitizedExternal, "sanitized external payment code");
+  assert.equal(sanitizedExternal, "payment_failed:_card_declined");
+
+  const overlong = normalizeActionResultCode("ERR_" + "X".repeat(200));
+  assert.ok(overlong);
+  assertPlatformGuardFormat(overlong, "truncated overlong code");
+  assert.equal(Buffer.byteLength(overlong, "utf8"), 128);
+
+  assert.equal(normalizeActionResultCode("!!! 支付异常 ???"), "ACTION_REJECTED");
+
+  // End-to-end buy_coins rejection returns protocol-valid code (with valid guard -> INVALID_AMOUNT, without guard -> ACTION_PRECONDITION_FAILED)
+  const p1 = "player_buy_coins_1";
+  const initRes = await royalBlackjackGameServer.init({
+    matchId: "match_buy_coins_code",
+    gameId: "royal-blackjack-test",
+    matchSeq: 1,
+    players: [p1],
+    options: { seed: 404 },
+  });
+  const joinRes = await royalBlackjackGameServer.onPlayerJoin(p1, initRes.state, [p1]);
+  const buyGuard = computeActionGuardFromNormalizedState(joinRes.state, p1, { action: "buy_coins", usdAmount: -5 });
+  assertPlatformGuardFormat(buyGuard, "buy_coins guard");
+  const res = await runTick(joinRes.state, 1, [p1], [
+    { playerId: p1, actionId: "buy_bad", data: { action: "buy_coins", usdAmount: -5, actionGuard: buyGuard } },
+    { playerId: p1, actionId: "buy_no_guard", data: { action: "buy_coins", usdAmount: 10 } },
+  ]);
+  assert.equal(res.actionResults?.[0]?.status, "rejected");
+  assert.equal(res.actionResults?.[0]?.code, "INVALID_AMOUNT");
+  assertPlatformGuardFormat(res.actionResults?.[0]?.code, "buy_coins rejected code");
+  assert.equal(res.actionResults?.[1]?.status, "rejected");
+  assert.equal(res.actionResults?.[1]?.code, ACTION_PRECONDITION_FAILED_CODE);
 });

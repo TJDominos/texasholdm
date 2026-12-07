@@ -61,24 +61,19 @@ function createHarness(
   return { ctx, getAttempts: () => attempts };
 }
 
-test("SDK 0.14.0 stale_tick 409 retries mid-hand regular join_seat when seat stays empty and guard matches", async () => {
-  const guard = "sit|v1|table_1|s1|mregular";
+test("SDK 0.14.0 stale_tick 409 retries up to TWICE (3 total attempts) with fresh send-instant guards", async () => {
+  const expectedGuard = "sit:v1:table_1:s1:mregular";
   const makeState = () => ({
     mode: "regular",
     phase: "playing",
     roundsPlayed: 3,
     seats: [{ playerId: "p_other" }, { playerId: null }],
-    self: {
-      playerId: "p_human",
-      privateState: {
-        actionGuardsByTable: {
-          table_1: { joinSeatBySeat: { "1": guard }, placeBets: null },
-        },
-      },
-    },
+    self: { playerId: "p_human", privateState: { playerId: "p_human" } },
   });
 
-  const harness = createHarness(makeSnapshot(10, makeState()), async (_data, attempt, setSnap) => {
+  // Two stale_tick conflicts -> 2nd retry (3rd attempt) succeeds with synchronously generated guard
+  const successOnSecondRetry = createHarness(makeSnapshot(10, makeState()), async (data, attempt, setSnap) => {
+    assert.equal((data as Record<string, unknown>).actionGuard, expectedGuard);
     if (attempt <= 2) {
       setSnap(makeSnapshot(10 + attempt, makeState()));
       throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
@@ -92,91 +87,61 @@ test("SDK 0.14.0 stale_tick 409 retries mid-hand regular join_seat when seat sta
     };
   });
 
-  const res = await executeConfirmedRoomAction(harness.ctx, {
+  const okRes = await executeConfirmedRoomAction(successOnSecondRetry.ctx, {
     action: "join_seat",
     tableId: "table_1",
     seatIndex: 1,
-    actionGuard: guard,
   });
+  assert.equal(okRes.ok, true);
+  assert.equal(successOnSecondRetry.getAttempts(), 3);
 
-  assert.equal(res.ok, true);
-  assert.equal(harness.getAttempts(), 3);
-});
-
-test("SDK 0.14.0 stale_tick 409 aborts join_seat retry immediately if seat was taken on newer snapshot", async () => {
-  const guard = "sit|v1|table_1|s1|mregular";
-  const openState = {
-    mode: "regular",
-    phase: "betting",
-    roundsPlayed: 0,
-    seats: [{ playerId: null }, { playerId: null }],
-    self: {
-      playerId: "p_human",
-      privateState: {
-        actionGuardsByTable: { table_1: { joinSeatBySeat: { "1": guard }, placeBets: null } },
-      },
-    },
-  };
-  const takenState = {
-    mode: "regular",
-    phase: "betting",
-    roundsPlayed: 0,
-    seats: [{ playerId: null }, { playerId: "p_rival" }],
-    self: {
-      playerId: "p_human",
-      privateState: {
-        actionGuardsByTable: { table_1: { joinSeatBySeat: {}, placeBets: null } },
-      },
-    },
-  };
-
-  const harness = createHarness(makeSnapshot(20, openState), async (_data, _attempt, setSnap) => {
-    setSnap(makeSnapshot(21, takenState));
+  // Three consecutive stale_tick responses MUST stop after 2 retries (3 total attempts)
+  const cappedRetry = createHarness(makeSnapshot(10, makeState()), async (data, attempt, setSnap) => {
+    assert.equal((data as Record<string, unknown>).actionGuard, expectedGuard);
+    setSnap(makeSnapshot(10 + attempt, makeState()));
     throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
   });
 
-  const res = await executeConfirmedRoomAction(harness.ctx, {
+  const failRes = await executeConfirmedRoomAction(cappedRetry.ctx, {
     action: "join_seat",
     tableId: "table_1",
     seatIndex: 1,
-    actionGuard: guard,
   });
-
-  assert.equal(res.ok, false);
-  assert.equal(res.code, "ACTION_PRECONDITION_FAILED");
-  assert.equal(harness.getAttempts(), 1, "Must not resend after seat is taken");
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.code, "ROOM_CONFLICT");
+  assert.equal(cappedRetry.getAttempts(), 3, "Must auto-retry stale_tick at most TWICE");
 });
 
-test("SDK 0.14.0 stale_tick 409 aborts place_bets retry when phase moved to playing", async () => {
-  const dealGuard = "deal|v1|table_1|r0|pbetting|s0";
+test("SDK 0.14.0 regenerates a NEW actionGuard on stale_tick when settled flips to betting in same round", async () => {
+  const settledState = {
+    mode: "regular",
+    phase: "settled",
+    roundsPlayed: 2,
+    seats: [{ playerId: "p_human" }],
+    self: { playerId: "p_human", privateState: { playerId: "p_human" } },
+  };
   const bettingState = {
     mode: "regular",
     phase: "betting",
-    roundsPlayed: 0,
+    roundsPlayed: 2,
     seats: [{ playerId: "p_human" }],
-    self: {
-      playerId: "p_human",
-      privateState: {
-        actionGuardsByTable: { table_1: { joinSeatBySeat: {}, placeBets: dealGuard } },
-      },
-    },
-  };
-  const playingState = {
-    mode: "regular",
-    phase: "playing",
-    roundsPlayed: 0,
-    seats: [{ playerId: "p_human" }],
-    self: {
-      playerId: "p_human",
-      privateState: {
-        actionGuardsByTable: { table_1: { joinSeatBySeat: {}, placeBets: null } },
-      },
-    },
+    self: { playerId: "p_human", privateState: { playerId: "p_human" } },
   };
 
-  const harness = createHarness(makeSnapshot(30, bettingState), async (_data, _attempt, setSnap) => {
-    setSnap(makeSnapshot(31, playingState));
-    throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+  const seenGuards: string[] = [];
+  const harness = createHarness(makeSnapshot(20, settledState), async (data, attempt, setSnap) => {
+    seenGuards.push(String((data as Record<string, unknown>).actionGuard || ""));
+    if (attempt === 1) {
+      setSnap(makeSnapshot(21, bettingState));
+      throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+    }
+    return {
+      actionId: `deal_${attempt}`,
+      playerId: "p_human",
+      expectedTick: 21,
+      committedTick: 22,
+      status: "applied",
+    };
   });
 
   const res = await executeConfirmedRoomAction(harness.ctx, {
@@ -184,26 +149,99 @@ test("SDK 0.14.0 stale_tick 409 aborts place_bets retry when phase moved to play
     tableId: "table_1",
     seatIndices: [0],
     amount: 10,
-    actionGuard: dealGuard,
   });
-
-  assert.equal(res.ok, false);
-  assert.equal(res.code, "ACTION_PRECONDITION_FAILED");
-  assert.equal(harness.getAttempts(), 1);
+  assert.equal(res.ok, true);
+  assert.equal(harness.getAttempts(), 2);
+  assert.deepEqual(seenGuards, [
+    "deal:v1:table_1:r2:psettled:s0",
+    "deal:v1:table_1:r2:pbetting:s0",
+  ]);
 });
 
-test("SDK 0.14.0 never retries 409 without inputConflict='stale_tick' or ACTION_RECEIPT_TIMEOUT", async () => {
+test("SDK 0.14.0 stale_tick 409 aborts immediately when seat is taken, phase starts playing, or turn bet changes", async () => {
+  // 1. Seat taken on newer snapshot
+  const openState = {
+    mode: "regular",
+    phase: "betting",
+    roundsPlayed: 0,
+    seats: [{ playerId: null }, { playerId: null }],
+  };
+  const takenState = {
+    mode: "regular",
+    phase: "betting",
+    roundsPlayed: 0,
+    seats: [{ playerId: null }, { playerId: "p_rival" }],
+  };
+  const sitHarness = createHarness(makeSnapshot(20, openState), async (_data, _attempt, setSnap) => {
+    setSnap(makeSnapshot(21, takenState));
+    throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+  });
+  const sitRes = await executeConfirmedRoomAction(sitHarness.ctx, {
+    action: "join_seat",
+    tableId: "table_1",
+    seatIndex: 1,
+  });
+  assert.equal(sitRes.ok, false);
+  assert.equal(sitRes.code, "ACTION_PRECONDITION_FAILED");
+  assert.equal(sitHarness.getAttempts(), 1);
+
+  // 2. Phase moved to playing on newer snapshot during place_bets
+  const bettingState = { mode: "regular", phase: "betting", roundsPlayed: 0, seats: [{ playerId: "p_human" }] };
+  const playingState = { mode: "regular", phase: "playing", roundsPlayed: 0, seats: [{ playerId: "p_human" }] };
+  const dealHarness = createHarness(makeSnapshot(30, bettingState), async (_data, _attempt, setSnap) => {
+    setSnap(makeSnapshot(31, playingState));
+    throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+  });
+  const dealRes = await executeConfirmedRoomAction(dealHarness.ctx, {
+    action: "place_bets",
+    tableId: "table_1",
+    seatIndices: [0],
+    amount: 10,
+  });
+  assert.equal(dealRes.ok, false);
+  assert.equal(dealRes.code, "ACTION_PRECONDITION_FAILED");
+  assert.equal(dealHarness.getAttempts(), 1);
+
+  // 3. Turn action synchronously attaches turn guard and aborts if currentBet changes on stale_tick
+  const turnState1 = {
+    mode: "regular",
+    phase: "playing",
+    roundsPlayed: 4,
+    currentTurnSeatIndex: 0,
+    seats: [{ playerId: "p_human", hand: { status: "playing" } }],
+    holdem: { street: "flop", currentBet: 20, actedThisStreet: [1] },
+  };
+  const turnState2 = {
+    mode: "regular",
+    phase: "playing",
+    roundsPlayed: 4,
+    currentTurnSeatIndex: 0,
+    seats: [{ playerId: "p_human", hand: { status: "playing" } }],
+    holdem: { street: "flop", currentBet: 60, actedThisStreet: [1, 2] },
+  };
+  const turnHarness = createHarness(makeSnapshot(40, turnState1), async (data, _attempt, setSnap) => {
+    assert.equal(
+      (data as Record<string, unknown>).actionGuard,
+      "turn:v1:table_1:r4:stflop:s0:b20:a1"
+    );
+    setSnap(makeSnapshot(41, turnState2));
+    throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+  });
+  const turnRes = await executeConfirmedRoomAction(turnHarness.ctx, {
+    action: "call",
+    tableId: "table_1",
+    seatIndex: 0,
+  });
+  assert.equal(turnRes.ok, false);
+  assert.equal(turnHarness.getAttempts(), 1);
+});
+
+test("SDK 0.14.0 confirms strictly by receipt and never auto-retries ordinary 409, timeout, or unresolved", async () => {
   const baseState = {
     mode: "regular",
     phase: "betting",
     roundsPlayed: 0,
-    seats: [{ playerId: null }],
-    self: {
-      playerId: "p_human",
-      privateState: {
-        actionGuardsByTable: { table_1: { joinSeatBySeat: { "0": "sit|v1|table_1|s0|mregular" }, placeBets: null } },
-      },
-    },
+    seats: [{ playerId: "p_human" }],
   };
 
   const conflictNoMarker = createHarness(makeSnapshot(40, baseState), async (_data, _attempt, setSnap) => {
@@ -211,10 +249,10 @@ test("SDK 0.14.0 never retries 409 without inputConflict='stale_tick' or ACTION_
     throw new RoomClientError("ROOM_CONFLICT", "Generic conflict", 409);
   });
   const res1 = await executeConfirmedRoomAction(conflictNoMarker.ctx, {
-    action: "join_seat",
+    action: "place_bets",
     tableId: "table_1",
-    seatIndex: 0,
-    actionGuard: "sit|v1|table_1|s0|mregular",
+    seatIndices: [0],
+    amount: 10,
   });
   assert.equal(res1.ok, false);
   assert.equal(res1.code, "ROOM_CONFLICT");
@@ -224,12 +262,29 @@ test("SDK 0.14.0 never retries 409 without inputConflict='stale_tick' or ACTION_
     throw new RoomClientError("ACTION_RECEIPT_TIMEOUT", "Timed out", 0);
   });
   const res2 = await executeConfirmedRoomAction(timeoutHarness.ctx, {
-    action: "join_seat",
+    action: "place_bets",
     tableId: "table_1",
-    seatIndex: 0,
-    actionGuard: "sit|v1|table_1|s0|mregular",
+    seatIndices: [0],
+    amount: 10,
   });
   assert.equal(res2.ok, false);
   assert.equal(res2.code, "ACTION_RECEIPT_TIMEOUT");
   assert.equal(timeoutHarness.getAttempts(), 1);
+
+  const unresolvedHarness = createHarness(makeSnapshot(60, baseState), async () => ({
+    actionId: "act_unres",
+    playerId: "p_human",
+    expectedTick: 60,
+    committedTick: 60,
+    status: "unresolved",
+  }));
+  const res3 = await executeConfirmedRoomAction(unresolvedHarness.ctx, {
+    action: "place_bets",
+    tableId: "table_1",
+    seatIndices: [0],
+    amount: 10,
+  });
+  assert.equal(res3.ok, false);
+  assert.equal(res3.code, "ACTION_UNRESOLVED");
+  assert.equal(unresolvedHarness.getAttempts(), 1);
 });

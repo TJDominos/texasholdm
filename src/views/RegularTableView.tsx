@@ -34,6 +34,7 @@ export function RegularTableView({
     tables, activeTableId, currentUser, disconnectedPlayerIds, leaveTable, joinTable,
     buyInTableChips, depositLiquidity, withdrawLiquidity, closeTable, startGame,
     gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay,
+    roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
   const {
@@ -86,8 +87,14 @@ export function RegularTableView({
         : Math.floor(table.userBalances?.[currentUser.id]?.balance ?? currentUser.balance)
       : 0;
 
+  const isRoomInteractive =
+    roomStatus === 'connected' &&
+    hasReceivedRoomSnapshot &&
+    !isMatchTransitioning &&
+    !isActionPending;
+
   const handleStartGame = async () => {
-    if (!table || !currentUser) return;
+    if (!table || !currentUser || !isRoomInteractive) return;
     if (dealingRef.current || seatActionInFlightRef.current) return;
     if (table.status !== 'waiting') return;
 
@@ -99,6 +106,7 @@ export function RegularTableView({
       setTimeout(() => setShakeSeats(false), 500);
       return;
     }
+    if (!table.actionGuards?.placeBets) return;
 
     if (myUserBal < 1) {
       if (isPrivateSession) {
@@ -134,8 +142,12 @@ export function RegularTableView({
     try {
       dealingRef.current = true;
       setIsDealing(true);
-      lifecycle.setDealCountdown(null);
-      await startGame(table.id);
+      const res = await startGame(table.id);
+      if (res.ok) {
+        lifecycle.setDealCountdown(null);
+      } else if (res.code === 'INSUFFICIENT_FUNDS' && autoDeal) {
+        setAutoDeal(false);
+      }
     } finally {
       dealingRef.current = false;
       setIsDealing(false);
@@ -152,6 +164,7 @@ export function RegularTableView({
     canAutoDealBalance: myUserBal >= 1,
     isDealing,
     hasBlockingModal: buyInModalState !== null,
+    isRoomInteractive,
     isDealingAnim,
     onAutoDeal: () => {
       if (!dealingRef.current) void handleStartGame();
@@ -189,10 +202,11 @@ export function RegularTableView({
   };
 
   const handleSeatClick = async (seatIndex: number) => {
-    if (seatActionInFlightRef.current || dealingRef.current || pendingSeatIndex !== null) return;
+    if (!isRoomInteractive || seatActionInFlightRef.current || dealingRef.current || pendingSeatIndex !== null) return;
     const seat = table.seats[seatIndex];
     if (!seat) return;
     if (seat.userId !== null && seat.userId !== currentUser.id) return;
+    if (seat.userId === null && !table.actionGuards?.joinSeatBySeat?.[String(seatIndex)]) return;
 
     const isMidHand = table.status !== 'waiting';
     const isMyActiveHandSeat =

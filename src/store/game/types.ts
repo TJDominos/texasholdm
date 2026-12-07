@@ -309,6 +309,8 @@ export interface GameStore {
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   hasReceivedRoomSnapshot: boolean;
+  isMatchTransitioning: boolean;
+  isActionPending: boolean;
   personalArchive: PersonalArchiveData;
   personalArchiveStatus: 'idle' | 'loading' | 'loaded' | 'error';
   personalArchiveError: string | null;

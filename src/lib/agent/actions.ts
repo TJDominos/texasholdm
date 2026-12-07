@@ -19,6 +19,14 @@ export function applyRoyalBlackjackAgentAction(
   if (!playerId || playerId === "connecting_player") {
     return { accepted: false, reason: "Player session is not connected yet." };
   }
+  if (
+    store.roomStatus !== "connected" ||
+    !store.hasReceivedRoomSnapshot ||
+    store.isMatchTransitioning ||
+    store.isActionPending
+  ) {
+    return { accepted: false, reason: "Room is syncing, transitioning, or confirming a previous action." };
+  }
 
   const requestedTableId = typeof action.tableId === "string" ? action.tableId : undefined;
   const table =
@@ -41,6 +49,9 @@ export function applyRoyalBlackjackAgentAction(
         : table.seats.findIndex((s) => s.userId === null);
     if (seatIdx < 0 || seatIdx >= table.seats.length || table.seats[seatIdx]?.userId !== null) {
       return { accepted: false, reason: "Requested seat is unavailable." };
+    }
+    if (!table.actionGuards?.joinSeatBySeat?.[String(seatIdx)]) {
+      return { accepted: false, reason: "ACTION_PRECONDITION_FAILED: Seat guard is not available on current snapshot." };
     }
     const buyIn =
       typeof action.buyInAmount === "number" &&
@@ -67,12 +78,25 @@ export function applyRoyalBlackjackAgentAction(
     return { accepted: true };
   }
 
-  if (actionName === "place_bet") {
+  if (actionName === "place_bet" || actionName === "place_bets") {
     if (table.status === "playing") {
       return { accepted: false, reason: "Cannot place bets while a hand is in progress." };
     }
-    const seatIdx = explicitSeatIndex !== undefined ? explicitSeatIndex : mySeatIndexDefault;
-    if (seatIdx < 0 || seatIdx >= table.seats.length) {
+    if (!table.actionGuards?.placeBets) {
+      return { accepted: false, reason: "ACTION_PRECONDITION_FAILED: Deal guard is not available on current snapshot." };
+    }
+    const requestedIndices = Array.isArray(action.seatIndices)
+      ? action.seatIndices.filter((n): n is number => typeof n === "number" && Number.isInteger(n))
+      : [];
+    const seatIndices =
+      requestedIndices.length > 0
+        ? requestedIndices
+        : explicitSeatIndex !== undefined
+        ? [explicitSeatIndex]
+        : mySeatIndexDefault >= 0
+        ? [mySeatIndexDefault]
+        : [];
+    if (seatIndices.length === 0 || seatIndices.some((idx) => idx < 0 || idx >= table.seats.length)) {
       return { accepted: false, reason: "Player must occupy or specify a valid seat." };
     }
     const amount =
@@ -91,7 +115,7 @@ export function applyRoyalBlackjackAgentAction(
         ? Math.max(0, Math.round(action.plus3Bet))
         : 0;
     runStoreCall(() =>
-      store.placeBet(table.id, seatIdx, amount, {
+      store.placeBets(table.id, seatIndices, amount, {
         pair: pairBet,
         twentyOnePlusThree: plus3Bet,
       })
@@ -102,6 +126,9 @@ export function applyRoyalBlackjackAgentAction(
   if (actionName === "start_game") {
     if (table.status === "playing") {
       return { accepted: false, reason: "Hand is already in progress." };
+    }
+    if (!table.actionGuards?.placeBets) {
+      return { accepted: false, reason: "ACTION_PRECONDITION_FAILED: Deal guard is not available on current snapshot." };
     }
     runStoreCall(() => store.startGame(table.id));
     return { accepted: true };

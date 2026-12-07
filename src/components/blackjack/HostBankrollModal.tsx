@@ -8,7 +8,7 @@ import {
   AlertCircle,
   CheckCircle2,
 } from 'lucide-react';
-import type { Table, PrivateSessionSettlement } from '@/store/gameStore';
+import { useGameStore, type Table, type PrivateSessionSettlement } from '@/store/gameStore';
 
 interface PrivateHostBankrollModalProps {
   table: Table;
@@ -34,6 +34,12 @@ export function PrivateHostBankrollModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const { roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending } =
+    useGameStore();
+  const isRoomUnavailable =
+    roomStatus !== 'connected' || !hasReceivedRoomSnapshot || isMatchTransitioning;
+  const isActionLocked = busy || isActionPending || isRoomUnavailable;
+
   const staked = Math.round(table.stakedFromWallet ?? table.initialLiquidity ?? 0);
   const currentBankroll = Math.round(table.liquidity || 0);
   const houseNet = currentBankroll - staked;
@@ -41,7 +47,7 @@ export function PrivateHostBankrollModal({
   const parsedAmount = Math.max(0, Math.floor(Number(amountStr) || 0));
 
   const handleAction = async () => {
-    if (busy) return;
+    if (isActionLocked) return;
     if (parsedAmount <= 0 || parsedAmount > maxForTab) {
       setError(`Enter an amount between 1 and ${maxForTab.toLocaleString()} Coins.`);
       return;
@@ -162,13 +168,13 @@ export function PrivateHostBankrollModal({
               inputMode="numeric"
               min={1}
               max={maxForTab}
-              disabled={busy || (tab === 'withdraw' && isMidHand)}
+              disabled={isActionLocked || (tab === 'withdraw' && isMidHand)}
               value={amountStr}
               onChange={(e) => {
                 setAmountStr(e.target.value);
                 setError(null);
               }}
-              className="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/15 text-amber-300 font-mono text-lg font-bold focus:outline-none focus:border-[#d4af37]"
+              className="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/15 text-amber-300 font-mono text-lg font-bold focus:outline-none focus:border-[#d4af37] disabled:opacity-50"
             />
             {tab === 'withdraw' && isMidHand && (
               <p className="text-xs text-amber-300/90">
@@ -187,8 +193,9 @@ export function PrivateHostBankrollModal({
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
             <button
               type="button"
-              disabled={busy}
+              disabled={isActionLocked}
               onClick={async () => {
+                if (isActionLocked) return;
                 setBusy(true);
                 try {
                   await onCloseTable();
@@ -197,23 +204,33 @@ export function PrivateHostBankrollModal({
                   setBusy(false);
                 }
               }}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-300 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-300 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Close &amp; Settle Table
             </button>
             <button
               type="button"
               disabled={
-                busy ||
+                isActionLocked ||
                 parsedAmount <= 0 ||
                 parsedAmount > maxForTab ||
                 (tab === 'withdraw' && isMidHand)
               }
               onClick={() => void handleAction()}
-              className="px-5 py-2 rounded-xl text-xs sm:text-sm font-bold text-[#090d0b] bg-[#e5c158] hover:bg-[#f5d97e] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-5 py-2 rounded-xl text-xs sm:text-sm font-bold text-[#090d0b] bg-[#e5c158] hover:bg-[#f5d97e] disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 cursor-pointer"
             >
-              {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{tab === 'deposit' ? 'Deposit Coins' : 'Withdraw Coins'}</span>
+              {(busy || isActionPending || isRoomUnavailable) && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              )}
+              <span>
+                {isRoomUnavailable
+                  ? roomStatus === 'reconnecting'
+                    ? 'Reconnecting...'
+                    : 'Syncing...'
+                  : tab === 'deposit'
+                  ? 'Deposit Coins'
+                  : 'Withdraw Coins'}
+              </span>
             </button>
           </div>
         </div>

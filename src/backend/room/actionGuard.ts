@@ -1,14 +1,35 @@
 import { mapSeatIndexBeforePreparingSettledTable } from "./holdemHelpers";
 import {
+  ACTION_GUARD_PATTERN,
+  ACTION_PRECONDITION_FAILED_CODE,
+  ALL_GUARDED_HUMAN_ACTIONS,
+  GUARDED_HUMAN_ACTION_SET,
+  TURN_ACTION_SET,
+  computeActionGuardFromNormalizedState,
+  isValidActionGuardFormat,
+  normalizeActionResultCode,
+  sanitizeGuardSegment,
+  type GuardedHumanActionName,
+} from "./actionGuardAll";
+import {
   getTargetTableId,
   isSubTable,
-  resolveTableTarget,
   type BlackjackPlayerInput,
   type RoyalBlackjackRoomState,
   type TableExecutionTarget,
 } from "./types";
 
-export const ACTION_PRECONDITION_FAILED_CODE = "ACTION_PRECONDITION_FAILED";
+export {
+  ACTION_GUARD_PATTERN,
+  ACTION_PRECONDITION_FAILED_CODE,
+  ALL_GUARDED_HUMAN_ACTIONS,
+  GUARDED_HUMAN_ACTION_SET,
+  TURN_ACTION_SET,
+  computeActionGuardFromNormalizedState,
+  isValidActionGuardFormat,
+  normalizeActionResultCode,
+  type GuardedHumanActionName,
+};
 
 export type TableActionGuards = {
   joinSeatBySeat: Record<string, string>;
@@ -74,8 +95,10 @@ export function buildJoinSeatActionGuard(
   playerId?: string
 ): string | null {
   if (!isSeatSittableNow(target, mappedSeatIndex, playerId)) return null;
-  const tableId = getTargetTableId(target);
-  return `sit|v1|${tableId}|s${mappedSeatIndex}|m${target.mode}`;
+  const tableId = sanitizeGuardSegment(getTargetTableId(target), 48);
+  const mode = sanitizeGuardSegment(String(target.mode || "regular"), 16);
+  const token = `sit:v1:${tableId}:s${mappedSeatIndex}:m${mode}`;
+  return isValidActionGuardFormat(token) ? token : null;
 }
 
 export function buildPlaceBetsActionGuard(
@@ -86,9 +109,11 @@ export function buildPlaceBetsActionGuard(
   if (target.phase !== "betting" && target.phase !== "settled") return null;
   const seatIndices = getPlayerBaseSeatIndices(target, playerId);
   if (seatIndices.length === 0) return null;
-  const tableId = getTargetTableId(target);
+  const tableId = sanitizeGuardSegment(getTargetTableId(target), 48);
   const round = Math.max(0, Math.trunc(Number(target.roundsPlayed) || 0));
-  return `deal|v1|${tableId}|r${round}|p${target.phase}|s${seatIndices.join(",")}`;
+  const phase = sanitizeGuardSegment(String(target.phase), 16);
+  const token = `deal:v1:${tableId}:r${round}:p${phase}:s${seatIndices.join(".")}`;
+  return isValidActionGuardFormat(token) ? token : null;
 }
 
 export function buildPublicTableActionGuards(
@@ -141,79 +166,37 @@ export function buildPlayerRoomActionGuards(
 }
 
 /**
- * Pure pre-mutation precondition check for guarded human actions (`join_seat`, `place_bets`).
+ * Pure pre-mutation precondition check for ALL guarded human actions.
  * MUST execute before ANY mutation to room or table state.
+ * Server-side agents (inputs with actionSchemaId) bypass mandatory human guards unless
+ * they explicitly supply an actionGuard.
  */
 export function validateGuardedActionPrecondition(
   state: RoyalBlackjackRoomState,
   playerId: string,
-  data: BlackjackPlayerInput
+  data: BlackjackPlayerInput,
+  isServerAgent = false
 ): { ok: true } | { ok: false; code: typeof ACTION_PRECONDITION_FAILED_CODE } {
-  const rawRecord = data as Record<string, unknown>;
-  const hasExplicitGuard = rawRecord.actionGuard !== undefined;
-  const rawGuard =
-    typeof rawRecord.actionGuard === "string" ? rawRecord.actionGuard.trim() : "";
-
-  if (data.action === "join_seat") {
-    if (!rawGuard) {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
-    const target = resolveTableTarget(state, data.tableId);
-    if (!target || !isTableOpenForActions(target)) {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
-    const mappedSeatIndex = mapSeatIndexBeforePreparingSettledTable(target, data.seatIndex);
-    const expectedGuard = buildJoinSeatActionGuard(target, mappedSeatIndex, playerId);
-    if (!expectedGuard || rawGuard !== expectedGuard) {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
+  const rawRecord = data as unknown as Record<string, unknown>;
+  const actionName = typeof rawRecord.action === "string" ? rawRecord.action : "";
+  if (!GUARDED_HUMAN_ACTION_SET.has(actionName)) {
     return { ok: true };
   }
 
-  const isPlaceBets = data.action === "place_bets";
-  const isGuardedDealVariant =
-    isPlaceBets ||
-    ((data.action === "place_bet" || data.action === "start_game") && hasExplicitGuard);
-
-  if (isGuardedDealVariant) {
-    if (!rawGuard) {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
-    const target = resolveTableTarget(state, data.tableId);
-    if (!target || !isTableOpenForActions(target)) {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
-    if (target.phase !== "betting" && target.phase !== "settled") {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
-    const currentSeatIndices = getPlayerBaseSeatIndices(target, playerId);
-    if (currentSeatIndices.length === 0) {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
-
-    if ("seatIndices" in data && Array.isArray(data.seatIndices) && data.seatIndices.length > 0) {
-      const requested = Array.from(
-        new Set(data.seatIndices.map((idx) => mapSeatIndexBeforePreparingSettledTable(target, idx)))
-      ).sort((a, b) => a - b);
-      if (
-        requested.some((idx) => idx < 0) ||
-        requested.length !== currentSeatIndices.length ||
-        requested.some((idx, i) => idx !== currentSeatIndices[i])
-      ) {
-        return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-      }
-    } else if ("seatIndex" in data && typeof data.seatIndex === "number") {
-      const mapped = mapSeatIndexBeforePreparingSettledTable(target, data.seatIndex);
-      if (mapped < 0 || !currentSeatIndices.includes(mapped)) {
-        return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-      }
-    }
-
-    const expectedGuard = buildPlaceBetsActionGuard(target, playerId);
-    if (!expectedGuard || rawGuard !== expectedGuard) {
-      return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
-    }
+  const hasExplicitGuard = rawRecord.actionGuard !== undefined;
+  if (isServerAgent && !hasExplicitGuard) {
     return { ok: true };
+  }
+
+  const rawGuard =
+    typeof rawRecord.actionGuard === "string" ? rawRecord.actionGuard.trim() : "";
+  if (!isValidActionGuardFormat(rawGuard)) {
+    return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
+  }
+
+  const expectedGuard = computeActionGuardFromNormalizedState(state, playerId, rawRecord);
+  if (!expectedGuard || rawGuard !== expectedGuard) {
+    return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
   }
 
   return { ok: true };

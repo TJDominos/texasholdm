@@ -34,14 +34,15 @@ export function applyAuthoritativePlayerInput(
   ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>,
   playerId: string,
   data: BlackjackPlayerInput,
-  broadcasts: unknown[]
+  broadcasts: unknown[],
+  isServerAgent = false
 ): InputApplyOutcome {
   if (!data || typeof data !== "object" || typeof data.action !== "string") {
     return { status: "rejected", code: "INVALID_INPUT" };
   }
 
   // Validate guarded human action preconditions BEFORE any room/table state mutation.
-  const guardCheck = validateGuardedActionPrecondition(state, playerId, data);
+  const guardCheck = validateGuardedActionPrecondition(state, playerId, data, isServerAgent);
   if (!guardCheck.ok) {
     return {
       status: "rejected",
@@ -315,6 +316,15 @@ export function applyAuthoritativePlayerInput(
     }
 
     dealInitialCards(state, target, broadcasts);
+    const postDealPhase: string = target.phase;
+    if (postDealPhase !== "playing" && postDealPhase !== "dealer_turn") {
+      if (mySeat) mySeat.isReady = false;
+      const myBal = target.balances[playerId] ?? 0;
+      return {
+        status: "rejected",
+        code: myBal <= 0 ? "INSUFFICIENT_FUNDS" : "NO_READY_PLAYERS",
+      };
+    }
     return { status: "applied" };
   }
 

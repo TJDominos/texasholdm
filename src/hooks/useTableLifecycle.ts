@@ -37,6 +37,7 @@ export interface UseTableLifecycleParams {
   canAutoDealBalance?: boolean;
   isDealing: boolean;
   hasBlockingModal?: boolean;
+  isRoomInteractive?: boolean;
   isDealingAnim: boolean;
   onAutoDeal: () => void;
   onDealTimeout: (tableId: string, seatIndices: number[]) => void;
@@ -52,6 +53,7 @@ export function useTableLifecycle({
   canAutoDealBalance = true,
   isDealing,
   hasBlockingModal = false,
+  isRoomInteractive = true,
   isDealingAnim,
   onAutoDeal,
   onDealTimeout,
@@ -307,6 +309,7 @@ export function useTableLifecycle({
       setDealCountdown(null);
       const isPaused =
         isDealing ||
+        !isRoomInteractive ||
         hasBlockingModal ||
         confirmAction !== null ||
         (!isTournament && (!isRandseedRoomConnected() || hasDisconnectedPlayerOnTable));
@@ -316,7 +319,7 @@ export function useTableLifecycle({
       return;
     }
 
-    if (confirmAction !== null || hasBlockingModal || isDealing) return;
+    if (confirmAction !== null || hasBlockingModal || isDealing || !isRoomInteractive) return;
     if (!isTournament && (!isRandseedRoomConnected() || hasDisconnectedPlayerOnTable)) return;
 
     if (dealCountdown <= 5) {
@@ -339,16 +342,20 @@ export function useTableLifecycle({
     confirmAction,
     hasBlockingModal,
     isDealing,
+    isRoomInteractive,
     hasDisconnectedPlayerOnTable,
     setDealCountdown,
   ]);
 
   // 4. Auto-deal scheduler (regular tables when Auto mode is active)
+  const placeBetsGuard = table?.actionGuards?.placeBets ?? null;
   useEffect(() => {
     if (isTournament || !table || !currentUser) return;
     if (
       !autoDeal ||
       !canAutoDealBalance ||
+      !isRoomInteractive ||
+      !placeBetsGuard ||
       isShowdownDwellActive ||
       !isWaitingForMyDeal ||
       confirmAction !== null ||
@@ -367,6 +374,8 @@ export function useTableLifecycle({
     isTournament,
     autoDeal,
     canAutoDealBalance,
+    isRoomInteractive,
+    placeBetsGuard,
     isShowdownDwellActive,
     isWaitingForMyDeal,
     confirmAction,
@@ -376,7 +385,7 @@ export function useTableLifecycle({
     table?.id,
     table?.status,
     table?.roundsPlayed,
-    mySeats.length,
+    mySeatsKey,
     currentUser?.id,
   ]);
 

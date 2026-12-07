@@ -16,6 +16,7 @@ import type {
   TickContext,
   TickResult,
 } from "../serverSdk/core";
+import { ALL_GUARDED_HUMAN_ACTIONS, normalizeActionResultCode } from "./actionGuard";
 import { buildCompactServerAgentPlayerViewProjection } from "./agentView";
 import {
   loadDurablePlayerWallet,
@@ -74,7 +75,7 @@ export const royalBlackjackGameServer: GameServer<
       persistentTable: true,
       playerViewMode: "private",
       playerViewSchemaVersion: 1,
-      guardedHumanActions: ["join_seat", "place_bets"],
+      guardedHumanActions: [...ALL_GUARDED_HUMAN_ACTIONS],
       resultDefinition: ROYAL_BLACKJACK_RESULT_DEFINITION,
       optionsSchema: {
         type: "object",
@@ -184,10 +185,20 @@ export const royalBlackjackGameServer: GameServer<
       const playerHistory = state.recentClientActionOutcomes[input.playerId] || [];
       const duplicateOutcome = clientReqId ? playerHistory.find((e) => e.reqId === clientReqId) : undefined;
 
+      const isServerAgent =
+        typeof input.actionSchemaId === "string" && input.actionSchemaId.trim().length > 0;
       const outcome = duplicateOutcome
         ? { status: duplicateOutcome.status, code: duplicateOutcome.code }
-        : applyAuthoritativePlayerInput(state, ctx, input.playerId, input.data, broadcasts);
-      const outcomeCode = "code" in outcome && outcome.code ? outcome.code : undefined;
+        : applyAuthoritativePlayerInput(
+            state,
+            ctx,
+            input.playerId,
+            input.data,
+            broadcasts,
+            isServerAgent
+          );
+      const rawOutcomeCode = "code" in outcome && outcome.code ? outcome.code : undefined;
+      const outcomeCode = normalizeActionResultCode(rawOutcomeCode);
 
       if (clientReqId && !duplicateOutcome) {
         const nextHistory = [
@@ -202,7 +213,7 @@ export const royalBlackjackGameServer: GameServer<
         actionResults.push(
           outcome.status === "applied"
             ? { actionId: input.actionId, status: "applied" }
-            : { actionId: input.actionId, status: "rejected", code: outcomeCode }
+            : { actionId: input.actionId, status: "rejected", ...(outcomeCode ? { code: outcomeCode } : {}) }
         );
       }
     }

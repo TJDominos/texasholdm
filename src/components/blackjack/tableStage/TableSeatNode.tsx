@@ -2,7 +2,7 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Gift } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { PlayerSeat, Table, User } from '@/store/gameStore';
+import { useGameStore, type PlayerSeat, type Table, type User } from '@/store/gameStore';
 import { isSeatWaitingForNextRound } from '@/lib/turnCapabilities';
 import { PlayingCard } from '../PlayingCardUI';
 import { TableSeatButton } from '../TableSeatButton';
@@ -88,10 +88,22 @@ export function TableSeatNode({
       ? holdem!.bigBlindSeatIndex === origIdx
       : false;
 
+  const { roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending } =
+    useGameStore();
+  const isRoomBusy =
+    roomStatus !== 'connected' ||
+    !hasReceivedRoomSnapshot ||
+    isMatchTransitioning ||
+    isActionPending;
+  const hasJoinSeatGuard = Boolean(table.actionGuards?.joinSeatBySeat?.[String(origIdx)]);
+
   // On regular tables, empty seats and own mid-hand waiting seat remain interactive during 'playing'
   const canInteractMidHand =
     !isTournament && table.status === 'playing' && (!isOccupied || (isMe && !seat.hand));
-  const isInteractionLocked = table.status !== 'waiting' && !canInteractMidHand;
+  const isInteractionLocked =
+    isRoomBusy ||
+    (!isOccupied && !hasJoinSeatGuard) ||
+    (table.status !== 'waiting' && !canInteractMidHand);
 
   const cards = seat.hand?.cards || [];
   const streetBet = seat.hand?.streetBet || 0;

@@ -18,7 +18,7 @@ export const MAX_ACTIVE_CUSTOM_TABLES_PER_HOST = 3;
 export const DEFAULT_CUSTOM_TABLE_MAX_HOSTING_TIME_MS = 5 * 60 * 1000;
 export const DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC = 10;
 
-export type BlackjackPlayerInput =
+export type BlackjackPlayerInput = (
   | {
       action: "join_seat";
       tableId?: string;
@@ -27,7 +27,6 @@ export type BlackjackPlayerInput =
       playerAvatar?: string;
       tableCode?: string;
       buyInAmount?: number;
-      actionGuard?: string;
     }
   | { action: "table_buy_in"; tableId: string; amount: number }
   | { action: "leave_seat"; tableId?: string; seatIndex?: number; seatIndices?: number[] }
@@ -40,7 +39,6 @@ export type BlackjackPlayerInput =
       sideBets?: SideBets;
       pairBet?: number;
       plus3Bet?: number;
-      actionGuard?: string;
     }
   | {
       action: "place_bets";
@@ -50,9 +48,8 @@ export type BlackjackPlayerInput =
       sideBets?: SideBets;
       pairBet?: number;
       plus3Bet?: number;
-      actionGuard?: string;
     }
-  | { action: "start_game"; tableId?: string; actionGuard?: string }
+  | { action: "start_game"; tableId?: string }
   | { action: "fold"; tableId?: string; seatIndex?: number }
   | { action: "check"; tableId?: string; seatIndex?: number }
   | { action: "call"; tableId?: string; seatIndex?: number }
@@ -90,7 +87,8 @@ export type BlackjackPlayerInput =
   | { action: "resume_table"; tableId: string }
   | { action: "close_table"; tableId: string }
   | { action: "unlock_table_balance"; tableId: string }
-  | { action: "record_visit"; tableId: string };
+  | { action: "record_visit"; tableId: string }
+) & { actionGuard?: string };
 
 export type BlackjackHostCommand =
   | { action: "force_deal"; tableId?: string }

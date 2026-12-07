@@ -11,8 +11,19 @@ export function createTableActions(set: SetFn, get: GetFn) {
   const dispatchOnlineAction = async (actionData: Record<string, any>): Promise<boolean> =>
     isRandseedRoomConnected() ? sendRandseedRoomAction(actionData) : false;
 
-  const dispatchConfirmedOnlineAction = (actionData: Record<string, any>): Promise<ActionOutcome> =>
-    sendRandseedRoomActionConfirmed(actionData);
+  let pendingConfirmedCount = 0;
+  const dispatchConfirmedOnlineAction = async (
+    actionData: Record<string, any>
+  ): Promise<ActionOutcome> => {
+    pendingConfirmedCount += 1;
+    if (pendingConfirmedCount === 1) set({ isActionPending: true });
+    try {
+      return await sendRandseedRoomActionConfirmed(actionData);
+    } finally {
+      pendingConfirmedCount = Math.max(0, pendingConfirmedCount - 1);
+      if (pendingConfirmedCount === 0) set({ isActionPending: false });
+    }
+  };
 
   const inFlightTableStepPromises = new Map<string, Promise<ActionOutcome>>();
   const completedTableStepKeys = new Set<string>();
@@ -102,9 +113,7 @@ export function createTableActions(set: SetFn, get: GetFn) {
         typeof user.avatar === 'string' && user.avatar.length > 0 && user.avatar.length <= 4096
           ? user.avatar
           : undefined;
-      const safeLiquidity = Number.isFinite(Number(liquidity))
-        ? Math.max(0, Math.round(Number(liquidity)))
-        : 0;
+      const safeLiquidity = Number.isFinite(Number(liquidity)) ? Math.max(0, Math.round(Number(liquidity))) : 0;
 
       const dispatchRes = await dispatchConfirmedOnlineAction({
         action: 'create_table',
@@ -129,15 +138,10 @@ export function createTableActions(set: SetFn, get: GetFn) {
       }
 
       if (!get().tables[newTableId]) {
-        throw new Error(
-          'Custom table was not confirmed by the room server in time. Please try again.'
-        );
+        throw new Error('Custom table was not confirmed by the room server in time. Please try again.');
       }
 
-      set((state) => ({
-        activeTableId: newTableId,
-        unlockedTableIds: { ...state.unlockedTableIds, [newTableId]: true },
-      }));
+      set((state) => ({ activeTableId: newTableId, unlockedTableIds: { ...state.unlockedTableIds, [newTableId]: true } }));
       return newTableId;
     },
 
@@ -147,22 +151,13 @@ export function createTableActions(set: SetFn, get: GetFn) {
       const submitted = tableCode.trim();
       if (!/^\d{4}$/.test(submitted)) return false;
 
-      const res = await dispatchConfirmedOnlineAction({
-        action: 'verify_table_code',
-        tableId,
-        tableCode: submitted,
-      });
+      const res = await dispatchConfirmedOnlineAction({ action: 'verify_table_code', tableId, tableCode: submitted });
       if (!res.ok) return false;
-      set((state) => ({
-        unlockedTableIds: { ...state.unlockedTableIds, [tableId]: true },
-      }));
+      set((state) => ({ unlockedTableIds: { ...state.unlockedTableIds, [tableId]: true } }));
       return true;
     },
 
-    updateTableSettings: async (
-      tableId: string,
-      settings: Partial<GameStore['tables'][string]['settings']>
-    ) => {
+    updateTableSettings: async (tableId: string, settings: Partial<GameStore['tables'][string]['settings']>) => {
       const res = await dispatchConfirmedOnlineAction({
         action: 'update_table_settings',
         tableId,
@@ -224,7 +219,6 @@ export function createTableActions(set: SetFn, get: GetFn) {
           ? Math.round(buyInAmount)
           : undefined;
 
-      const actionGuard = get().tables[tableId]?.actionGuards?.joinSeatBySeat?.[String(seatIndex)];
       const promise = dispatchConfirmedOnlineAction({
         action: 'join_seat',
         tableId,
@@ -232,23 +226,15 @@ export function createTableActions(set: SetFn, get: GetFn) {
         playerName: safeName,
         ...(safeAvatar ? { playerAvatar: safeAvatar } : {}),
         ...(safeBuyIn !== undefined ? { buyInAmount: safeBuyIn } : {}),
-        ...(actionGuard ? { actionGuard } : {}),
       })
         .then((res) => {
           if (res.ok) {
             set({ activeTableId: tableId });
-            recordHumanBlackjackAction({
-              action: 'join_seat',
-              tableId,
-              seatIndex,
-              ...(safeBuyIn !== undefined ? { buyInAmount: safeBuyIn } : {}),
-            });
+            recordHumanBlackjackAction({ action: 'join_seat', tableId, seatIndex, ...(safeBuyIn !== undefined ? { buyInAmount: safeBuyIn } : {}) });
           }
           return res;
         })
-        .finally(() => {
-          inFlightTableStepPromises.delete(seatKey);
-        });
+        .finally(() => inFlightTableStepPromises.delete(seatKey));
 
       inFlightTableStepPromises.set(seatKey, promise);
       return promise;
@@ -256,17 +242,9 @@ export function createTableActions(set: SetFn, get: GetFn) {
 
     buyInTableChips: async (tableId: string, amount: number): Promise<ActionOutcome> => {
       const safeAmt = Math.round(Number(amount) || 0);
-      if (safeAmt <= 0) {
-        return { ok: false, code: 'INVALID_AMOUNT', error: 'Buy-in amount must be greater than 0.' };
-      }
-      const res = await dispatchConfirmedOnlineAction({
-        action: 'table_buy_in',
-        tableId,
-        amount: safeAmt,
-      });
-      if (res.ok) {
-        recordHumanBlackjackAction({ action: 'table_buy_in', tableId, amount: safeAmt });
-      }
+      if (safeAmt <= 0) return { ok: false, code: 'INVALID_AMOUNT', error: 'Buy-in amount must be greater than 0.' };
+      const res = await dispatchConfirmedOnlineAction({ action: 'table_buy_in', tableId, amount: safeAmt });
+      if (res.ok) recordHumanBlackjackAction({ action: 'table_buy_in', tableId, amount: safeAmt });
       return res;
     },
 
@@ -385,7 +363,6 @@ export function createTableActions(set: SetFn, get: GetFn) {
       const existing = inFlightTableStepPromises.get(dealStepKey);
       if (existing) return existing;
 
-      const actionGuard = t?.actionGuards?.placeBets ?? undefined;
       const promise = dispatchConfirmedOnlineAction({
         action: 'place_bets',
         tableId,
@@ -394,7 +371,6 @@ export function createTableActions(set: SetFn, get: GetFn) {
         sideBets: { pair: sideBets?.pair || 0, twentyOnePlusThree: sideBets?.twentyOnePlusThree || 0 },
         pairBet: sideBets?.pair || 0,
         plus3Bet: sideBets?.twentyOnePlusThree || 0,
-        ...(actionGuard ? { actionGuard } : {}),
       })
         .then((res) => {
           if (res.ok) {
@@ -425,11 +401,8 @@ export function createTableActions(set: SetFn, get: GetFn) {
 
       const mySeatIndices =
         t && userId
-          ? t.seats
-              .map((s, idx) => (s.userId === userId && !s.isSplitHand ? idx : -1))
-              .filter((idx) => idx >= 0)
+          ? t.seats.map((s, idx) => (s.userId === userId && !s.isSplitHand ? idx : -1)).filter((idx) => idx >= 0)
           : [];
-      const actionGuard = t?.actionGuards?.placeBets ?? undefined;
       const promise = dispatchConfirmedOnlineAction({
         action: 'place_bets',
         tableId,
@@ -438,7 +411,6 @@ export function createTableActions(set: SetFn, get: GetFn) {
         sideBets: { pair: 0, twentyOnePlusThree: 0 },
         pairBet: 0,
         plus3Bet: 0,
-        ...(actionGuard ? { actionGuard } : {}),
       })
         .then((res) => {
           if (res.ok) {

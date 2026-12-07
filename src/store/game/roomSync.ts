@@ -12,9 +12,9 @@ import {
   isRandseedRoomConnected,
   matchRandseedRoom,
   onRandseedRoomStatusChange,
-  refreshRandseedRoomState,
   sendRandseedRoomAction,
   type RoomPlayer,
+  type RoomSnapshot,
 } from '../../lib/randseedRuntime';
 import { invalidateRandseedAgentObservation } from '../../lib/randseedAgentBridge';
 import {
@@ -70,10 +70,17 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
   const applyOnlineRoomSnapshot = (
     rawRoomState: Record<string, any>,
     allocation?: { roomId: string; playerId: string },
-    roomPlayers?: RoomPlayer[]
+    roomPlayers?: RoomPlayer[],
+    rawSnapshot?: RoomSnapshot
   ) => {
     const roomState = unwrapOnlineRoomState(rawRoomState);
     if (!roomState || !Array.isArray(roomState.seats)) return;
+    const isMatchTransitioning = Boolean(
+      rawSnapshot?.gameResult &&
+        typeof rawSnapshot.gameResult === 'object' &&
+        !Array.isArray(rawSnapshot.gameResult) &&
+        (rawSnapshot.gameResult as Record<string, unknown>).over === true
+    );
 
     const sdkPlayers = roomPlayers ?? getRandseedOnlinePlayers();
     roomState.playerNames =
@@ -122,19 +129,13 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
     const viewRev = Number(roomState.viewRev || 0);
     if (viewRev > 0 && get().roomStatus === 'connected' && current?.id === resolvedId) {
       const rosterSig = Array.isArray(sdkPlayers)
-        ? sdkPlayers
-            .map(
-              (rp) =>
-                `${rp.playerId}:${rp.displayName ?? ''}:${rp.avatarUrl ?? ''}:${
-                  rp.isGameCreator === true ? '1' : '0'
-                }`
-            )
-            .join(',')
+        ? sdkPlayers.map((rp) => `${rp.playerId}:${rp.displayName ?? ''}:${rp.avatarUrl ?? ''}:${rp.isGameCreator === true ? '1' : '0'}`).join(',')
         : '';
       const disconnectedSig = Array.isArray(roomState.disconnectedPlayerIds)
         ? roomState.disconnectedPlayerIds.join(',')
         : '';
-      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${rosterSig}:${disconnectedSig}`;
+      const placeBetsGuardSig = typeof roomState.actionGuards?.placeBets === 'string' ? roomState.actionGuards.placeBets : '';
+      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${isMatchTransitioning ? '1' : '0'}:${placeBetsGuardSig}:${rosterSig}:${disconnectedSig}`;
       if (snapSig === lastAppliedRoomSnapshotSig) return;
       lastAppliedRoomSnapshotSig = snapSig;
     } else {
@@ -325,6 +326,7 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       roomStatus: 'connected',
       roomError: null,
       hasReceivedRoomSnapshot: true,
+      isMatchTransitioning,
     });
     invalidateRandseedAgentObservation();
 
@@ -348,8 +350,8 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
 
   const connectAndSyncRoom = async (fallbackName = 'Player', fallbackAvatar?: string) => {
     const res = await matchRandseedRoom(
-      (roomState, allocation, _snapshot, players) => {
-        applyOnlineRoomSnapshot(roomState, allocation, players);
+      (roomState, allocation, snapshot, players) => {
+        applyOnlineRoomSnapshot(roomState, allocation, players, snapshot);
       },
       (players) => {
         set((state) => buildRosterStorePatch(state, players, latestOnlineRoomState));
@@ -364,7 +366,8 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       applyOnlineRoomSnapshot(
         res.snapshot.state as Record<string, any>,
         res.allocation,
-        res.players
+        res.players,
+        res.snapshot
       );
     }
 
@@ -463,10 +466,7 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       await connectAndSyncRoom(cur?.name || 'Player', cur?.avatar);
     },
 
-    syncStateFromServer: async (pullRemote = false) => {
-      if (pullRemote && isRandseedRoomConnected()) {
-        await refreshRandseedRoomState();
-      }
+    syncStateFromServer: async (_pullRemote = false) => {
       const status = getRandseedRoomStatus();
       const error = getRandseedRoomError();
       const allocation = getRandseedRoomAllocation();
@@ -488,7 +488,8 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       applyOnlineRoomSnapshot(
         snapshot.state as Record<string, any>,
         allocation,
-        getRandseedOnlinePlayers()
+        getRandseedOnlinePlayers(),
+        snapshot
       );
     },
   };

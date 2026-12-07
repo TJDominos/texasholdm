@@ -1,22 +1,23 @@
 import type { JsonValue, RoomSnapshot } from "@randseed/game-sdk";
+import {
+  ACTION_PRECONDITION_FAILED_CODE,
+  GUARDED_HUMAN_ACTION_SET,
+  TURN_ACTION_SET,
+  computeActionGuardFromNormalizedState,
+  isValidActionGuardFormat,
+  type GuardableRoomStateLike,
+  type GuardableTableLike,
+} from "../../backend/room/actionGuardAll";
+import { unwrapOnlineRoomState } from "../../store/game/snapshotMapper";
 
 export interface IntentValidationResult {
   valid: boolean;
   reasonCode?: string;
 }
 
-const TURN_ACTIONS = new Set([
-  "fold",
-  "check",
-  "call",
-  "raise",
-  "all_in",
-  "hit",
-  "stand",
-  "double_down",
-  "split",
-  "buy_insurance",
-]);
+export type AttachedGuardResult =
+  | { ok: true; payload: Record<string, JsonValue>; actionGuard?: string }
+  | { ok: false; code: string };
 
 function asRecord(val: unknown): Record<string, unknown> | null {
   return val && typeof val === "object" && !Array.isArray(val)
@@ -24,78 +25,117 @@ function asRecord(val: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function resolveSnapshotTableAndGuards(
-  snapshot: RoomSnapshot,
-  tableId: string
-): {
-  table: Record<string, unknown> | null;
-  guards: { joinSeatBySeat?: Record<string, string>; placeBets?: string | null } | null;
-} {
-  const stateObj = asRecord(snapshot.state);
-  if (!stateObj) return { table: null, guards: null };
-
-  const selfObj = asRecord(stateObj.self);
-  const privObj =
-    asRecord(selfObj?.privateState) ??
-    asRecord(stateObj.privateState) ??
-    asRecord(stateObj._privateState);
-  const guardsByTable = asRecord(privObj?.actionGuardsByTable);
-  const privateTableGuards = asRecord(guardsByTable?.[tableId]);
-
-  let tableObj: Record<string, unknown> | null = null;
-  if (tableId === "table_1") {
-    tableObj = stateObj;
-  } else {
-    const customTables = asRecord(stateObj.customTables);
-    tableObj = asRecord(customTables?.[tableId]);
-  }
-  const publicTableGuards = asRecord(tableObj?.actionGuards);
-
-  const joinSeatBySeat =
-    (asRecord(privateTableGuards?.joinSeatBySeat) as Record<string, string> | null) ??
-    (asRecord(publicTableGuards?.joinSeatBySeat) as Record<string, string> | null) ??
-    undefined;
-  const placeBets =
-    typeof privateTableGuards?.placeBets === "string"
-      ? privateTableGuards.placeBets
-      : privateTableGuards?.placeBets === null
-      ? null
-      : undefined;
-
-  return {
-    table: tableObj,
-    guards: joinSeatBySeat || placeBets !== undefined ? { joinSeatBySeat, placeBets } : null,
+export function normalizeSnapshotForGuard(
+  snapshot: RoomSnapshot | undefined
+): GuardableRoomStateLike | null {
+  if (!snapshot) return null;
+  const rawState = asRecord(snapshot.state);
+  if (!rawState) return null;
+  const unwrapped = unwrapOnlineRoomState(rawState);
+  const normalized: Record<string, unknown> = {
+    ...unwrapped,
+    matchId:
+      typeof unwrapped.matchId === "string" && unwrapped.matchId
+        ? unwrapped.matchId
+        : snapshot.matchId,
+    matchSeq:
+      typeof unwrapped.matchSeq === "number" && Number.isFinite(unwrapped.matchSeq)
+        ? unwrapped.matchSeq
+        : snapshot.matchSeq,
   };
+  return normalized as unknown as GuardableRoomStateLike;
 }
 
-function getBaseSeats(tableObj: Record<string, unknown>): Array<Record<string, unknown>> {
-  const rawSeats = Array.isArray(tableObj.seats) ? tableObj.seats : [];
-  return rawSeats
-    .map((s) => asRecord(s))
-    .filter((s): s is Record<string, unknown> => Boolean(s && !s.isSplitHand));
+function resolveNormalizedTable(
+  roomState: GuardableRoomStateLike | null,
+  action: Record<string, JsonValue>
+): { tableId: string; table: GuardableTableLike | null } {
+  if (!roomState) return { tableId: "table_1", table: null };
+  const rawTid = typeof action.tableId === "string" ? action.tableId.trim() : "";
+  if (!rawTid || rawTid === "table_1" || (roomState.matchId && rawTid === roomState.matchId)) {
+    return { tableId: "table_1", table: roomState };
+  }
+  return { tableId: rawTid, table: roomState.customTables?.[rawTid] ?? null };
 }
 
-function isTableOpen(tableObj: Record<string, unknown>): boolean {
-  if (tableObj.forceClose === true) return false;
-  if (tableObj.status === "closed" || tableObj.status === "paused") return false;
-  return true;
+function readSeatPlayerId(seat: { playerId?: string | null; userId?: string | null } | undefined): string | null {
+  if (!seat) return null;
+  if (typeof seat.playerId === "string" && seat.playerId) return seat.playerId;
+  if (typeof seat.userId === "string" && seat.userId) return seat.userId;
+  return null;
+}
+
+function getBaseSeatIndicesForPlayer(table: GuardableTableLike | null, playerId: string): number[] {
+  const seats = Array.isArray(table?.seats) ? table!.seats : [];
+  const baseSeats = seats.filter((s) => !s?.isSplitHand);
+  const result: number[] = [];
+  for (let i = 0; i < baseSeats.length; i++) {
+    if (readSeatPlayerId(baseSeats[i]) === playerId) result.push(i);
+  }
+  return result;
+}
+
+function countActiveCustomTablesInState(roomState: GuardableRoomStateLike | null): number {
+  let count = 0;
+  for (const ct of Object.values(roomState?.customTables || {})) {
+    if (!ct || ct.houseId === "system" || ct.status === "closed") continue;
+    count += 1;
+  }
+  return count;
 }
 
 /**
- * Verifies on a newer authoritative snapshot (after a 409 `stale_tick` conflict)
- * that the player's original action intent and actionGuard preconditions are still valid
- * before issuing a bounded new `RoomClient.sendAction` attempt.
+ * Synchronously generates a fresh actionGuard from the latest SDK snapshot at the exact
+ * send instant. Returns `{ ok: false, code: "ACTION_PRECONDITION_FAILED" }` if the
+ * action's preconditions do not hold on the current snapshot.
  */
-export function isIntentStillValidOnNewerSnapshot(
+export function attachFreshActionGuardFromSnapshot(
   snapshot: RoomSnapshot | undefined,
   playerId: string | undefined,
   action: Record<string, JsonValue>
+): AttachedGuardResult {
+  const actionName = typeof action.action === "string" ? action.action : "";
+  if (!actionName || !GUARDED_HUMAN_ACTION_SET.has(actionName)) {
+    return { ok: true, payload: action };
+  }
+
+  const normalized = normalizeSnapshotForGuard(snapshot);
+  const freshGuard = computeActionGuardFromNormalizedState(
+    normalized,
+    playerId,
+    action as Record<string, unknown>
+  );
+
+  if (!freshGuard || !isValidActionGuardFormat(freshGuard)) {
+    return { ok: false, code: ACTION_PRECONDITION_FAILED_CODE };
+  }
+
+  return {
+    ok: true,
+    actionGuard: freshGuard,
+    payload: {
+      ...action,
+      actionGuard: freshGuard,
+    },
+  };
+}
+
+/**
+ * Verifies on a newer authoritative snapshot (after an explicit 409 `stale_tick` conflict)
+ * that the player's original intent from `initialSnapshot` is STILL valid on `newerSnapshot`
+ * before regenerating a fresh `actionGuard` and issuing a bounded retry.
+ */
+export function isIntentStillValidOnNewerSnapshot(
+  initialSnapshot: RoomSnapshot | undefined,
+  newerSnapshot: RoomSnapshot | undefined,
+  playerId: string | undefined,
+  action: Record<string, JsonValue>
 ): IntentValidationResult {
-  if (!snapshot || !playerId) {
+  if (!newerSnapshot || !playerId) {
     return { valid: false, reasonCode: "ROOM_CONFLICT" };
   }
 
-  const gameRes = asRecord(snapshot.gameResult);
+  const gameRes = asRecord(newerSnapshot.gameResult);
   if (gameRes?.over === true) {
     return { valid: false, reasonCode: "MATCH_TRANSITIONING" };
   }
@@ -103,81 +143,130 @@ export function isIntentStillValidOnNewerSnapshot(
   const actionName = typeof action.action === "string" ? action.action : "";
   if (!actionName) return { valid: false, reasonCode: "INVALID_INPUT" };
 
-  if (actionName === "create_table" || actionName === "sync_profile" || actionName === "buy_coins") {
+  const initialState = normalizeSnapshotForGuard(initialSnapshot);
+  const newerState = normalizeSnapshotForGuard(newerSnapshot);
+  if (!newerState) {
+    return { valid: false, reasonCode: "ROOM_CONFLICT" };
+  }
+
+  // First verify a valid fresh guard exists on the newer snapshot at all.
+  const newerGuard = computeActionGuardFromNormalizedState(
+    newerState,
+    playerId,
+    action as Record<string, unknown>
+  );
+  if (GUARDED_HUMAN_ACTION_SET.has(actionName) && !newerGuard) {
+    if (TURN_ACTION_SET.has(actionName)) {
+      const { table: newerTable } = resolveNormalizedTable(newerState, action);
+      return {
+        valid: false,
+        reasonCode: newerTable?.phase !== "playing" ? "INVALID_PHASE" : "NOT_YOUR_TURN",
+      };
+    }
+    return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
+  }
+
+  if (!initialState) {
     return { valid: true };
   }
 
-  const tableId =
-    typeof action.tableId === "string" && action.tableId.trim() ? action.tableId.trim() : "table_1";
-  const { table, guards } = resolveSnapshotTableAndGuards(snapshot, tableId);
-  if (!table || !isTableOpen(table)) {
-    return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
-  }
+  const { table: initTable } = resolveNormalizedTable(initialState, action);
+  const { table: nextTable } = resolveNormalizedTable(newerState, action);
 
-  const phase = typeof table.phase === "string" ? table.phase : "betting";
-  const mode = table.mode === "tournament" ? "tournament" : "regular";
-  const baseSeats = getBaseSeats(table);
-
-  if (actionName === "join_seat") {
-    const phaseSittable =
-      phase === "betting" ||
-      phase === "settled" ||
-      (mode === "regular" && (phase === "playing" || phase === "dealer_turn"));
-    if (!phaseSittable) {
-      return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
+  if (actionName === "place_bets" || actionName === "place_bet" || actionName === "start_game") {
+    const initRound = Math.max(0, Math.trunc(Number(initTable?.roundsPlayed) || 0));
+    const nextRound = Math.max(0, Math.trunc(Number(nextTable?.roundsPlayed) || 0));
+    if (initRound !== nextRound) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
     }
-    const seatIndex = typeof action.seatIndex === "number" ? action.seatIndex : -1;
-    const seat = seatIndex >= 0 ? baseSeats[seatIndex] : null;
-    if (!seat || seat.playerId !== null) {
-      return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
-    }
-    if (baseSeats.some((s) => s.playerId === playerId)) {
-      return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
-    }
-    if (typeof action.actionGuard === "string" && action.actionGuard.trim()) {
-      const currentGuard = guards?.joinSeatBySeat?.[String(seatIndex)];
-      if (!currentGuard || currentGuard !== action.actionGuard.trim()) {
-        return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
-      }
-    }
-    return { valid: true };
-  }
-
-  if (
-    actionName === "place_bets" ||
-    ((actionName === "place_bet" || actionName === "start_game") &&
-      typeof action.actionGuard === "string")
-  ) {
-    if (phase !== "betting" && phase !== "settled") {
-      return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
-    }
-    if (!baseSeats.some((s) => s.playerId === playerId)) {
-      return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
-    }
-    if (typeof action.actionGuard === "string" && action.actionGuard.trim()) {
-      const currentGuard = guards?.placeBets;
-      if (!currentGuard || currentGuard !== action.actionGuard.trim()) {
-        return { valid: false, reasonCode: "ACTION_PRECONDITION_FAILED" };
-      }
+    const initSeats = getBaseSeatIndicesForPlayer(initTable, playerId);
+    const nextSeats = getBaseSeatIndicesForPlayer(nextTable, playerId);
+    if (
+      initSeats.length === 0 ||
+      initSeats.length !== nextSeats.length ||
+      initSeats.some((s, i) => s !== nextSeats[i])
+    ) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
     }
     return { valid: true };
   }
 
-  if (TURN_ACTIONS.has(actionName)) {
-    if (phase !== "playing") {
-      return { valid: false, reasonCode: "INVALID_PHASE" };
+  if (TURN_ACTION_SET.has(actionName)) {
+    const initGuard = computeActionGuardFromNormalizedState(
+      initialState,
+      playerId,
+      action as Record<string, unknown>
+    );
+    if (!initGuard || initGuard !== newerGuard) {
+      return {
+        valid: false,
+        reasonCode: nextTable?.phase !== "playing" ? "INVALID_PHASE" : "NOT_YOUR_TURN",
+      };
     }
-    const turnIdx =
-      typeof table.currentTurnSeatIndex === "number" ? table.currentTurnSeatIndex : -1;
-    const reqSeatIdx = typeof action.seatIndex === "number" ? action.seatIndex : turnIdx;
-    if (turnIdx < 0 || reqSeatIdx !== turnIdx) {
-      return { valid: false, reasonCode: "NOT_YOUR_TURN" };
+    return { valid: true };
+  }
+
+  if (actionName === "buy_coins") {
+    const initWallet = Math.floor(
+      Number(initialState.walletCoins?.[playerId] ?? initialState.balances?.[playerId] ?? 0)
+    );
+    const nextWallet = Math.floor(
+      Number(newerState.walletCoins?.[playerId] ?? newerState.balances?.[playerId] ?? 0)
+    );
+    if (initWallet !== nextWallet) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
     }
-    const rawSeats = Array.isArray(table.seats) ? table.seats : [];
-    const activeSeat = asRecord(rawSeats[turnIdx]);
-    const activeHand = asRecord(activeSeat?.hand);
-    if (!activeSeat || activeSeat.playerId !== playerId || activeHand?.status !== "playing") {
-      return { valid: false, reasonCode: "NOT_YOUR_TURN" };
+    return { valid: true };
+  }
+
+  if (actionName === "claim_refill") {
+    const initDay = initialState.lastDailyClaimDayByPlayer?.[playerId] || "";
+    const nextDay = newerState.lastDailyClaimDayByPlayer?.[playerId] || "";
+    if (initDay !== nextDay) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
+    }
+    return { valid: true };
+  }
+
+  if (actionName === "table_buy_in") {
+    const initRound = Math.max(0, Math.trunc(Number(initTable?.roundsPlayed) || 0));
+    const nextRound = Math.max(0, Math.trunc(Number(nextTable?.roundsPlayed) || 0));
+    const initBal = Math.floor(Number(initTable?.balances?.[playerId] ?? 0));
+    const nextBal = Math.floor(Number(nextTable?.balances?.[playerId] ?? 0));
+    if (initRound !== nextRound || initBal !== nextBal) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
+    }
+    return { valid: true };
+  }
+
+  if (actionName === "tip_player") {
+    const initGuard = computeActionGuardFromNormalizedState(
+      initialState,
+      playerId,
+      action as Record<string, unknown>
+    );
+    if (!initGuard || initGuard !== newerGuard) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
+    }
+    return { valid: true };
+  }
+
+  if (actionName === "deposit_liquidity" || actionName === "withdraw_liquidity") {
+    const initLiq = Math.round(Number(initTable?.liquidity) || 0);
+    const nextLiq = Math.round(Number(nextTable?.liquidity) || 0);
+    if (initLiq !== nextLiq) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
+    }
+    return { valid: true };
+  }
+
+  if (actionName === "create_table") {
+    const reqTid = typeof action.tableId === "string" ? action.tableId.trim() : "";
+    if (reqTid && newerState.customTables?.[reqTid]) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
+    }
+    if (countActiveCustomTablesInState(initialState) !== countActiveCustomTablesInState(newerState)) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
     }
     return { valid: true };
   }

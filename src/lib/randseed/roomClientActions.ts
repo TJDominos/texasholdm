@@ -8,13 +8,18 @@ import {
 import { isPreviewSandboxAllowed } from "./env";
 import { formatActionRejectionCode, formatRoomErrorMessage } from "./errorFormat";
 import {
-  findClientReqOutcomeInSnapshot,
-  refreshRoomClientState,
-  submitActionViaSocketWithReceipt,
-} from "./actionReceipts";
-import { isIntentStillValidOnNewerSnapshot } from "./staleTickGuard";
+  attachFreshActionGuardFromSnapshot,
+  isIntentStillValidOnNewerSnapshot,
+} from "./staleTickGuard";
 
-const MAX_STALE_TICK_RETRIES = 6;
+/**
+ * Only when @randseed/game-sdk 0.14.0 explicitly confirms a pre-enqueue
+ * 409 ROOM_CONFLICT with inputConflict === "stale_tick" (not enqueued),
+ * and the synced newer snapshot confirms the exact same player intent,
+ * may the client automatically resubmit at most TWICE with a freshly
+ * generated actionGuard from the latest snapshot.
+ */
+const MAX_STALE_TICK_RETRIES = 2;
 
 export interface LocalSimActionHost {
   sendAction(action: Record<string, JsonValue>): Promise<{ ok: boolean; code?: string; error?: string }>;
@@ -59,7 +64,7 @@ async function waitForMatchRolloverIfOver(
 ): Promise<boolean> {
   const client = ctx.getRoomClient();
   if (!client) return false;
-  if (!isSnapshotGameOver(ctx.getLatestSnapshot() ?? client.snapshot)) {
+  if (!isSnapshotGameOver(client.snapshot ?? ctx.getLatestSnapshot())) {
     return client.status === "connected";
   }
   await client.readyForNextMatch().catch(() => {});
@@ -67,46 +72,11 @@ async function waitForMatchRolloverIfOver(
   while (Date.now() - waitStart < maxWaitMs) {
     const cur = ctx.getRoomClient();
     if (!cur || cur.status !== "connected") return false;
-    if (!isSnapshotGameOver(ctx.getLatestSnapshot() ?? cur.snapshot)) return true;
+    if (!isSnapshotGameOver(cur.snapshot ?? ctx.getLatestSnapshot())) return true;
     await new Promise((r) => setTimeout(r, 30));
   }
   const cur = ctx.getRoomClient();
-  return !isSnapshotGameOver(ctx.getLatestSnapshot() ?? cur?.snapshot);
-}
-
-async function fallbackSubmitViaSocket(
-  ctx: ConfirmedActionContext,
-  action: Record<string, JsonValue>
-): Promise<{ ok: boolean; code?: string; error?: string }> {
-  const clientReqId = `rq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const actionPayload: Record<string, JsonValue> = { ...action, clientReqId };
-  const wsOutcome = await submitActionViaSocketWithReceipt(
-    actionPayload,
-    clientReqId,
-    ctx.getRoomClient,
-    ctx.getLatestSnapshot,
-    3500
-  );
-  if (wsOutcome) {
-    return wsOutcome.status === "applied"
-      ? { ok: true }
-      : { ok: false, code: wsOutcome.code, error: formatActionRejectionCode(wsOutcome.code) };
-  }
-  await refreshRoomClientState(ctx.getRoomClient);
-  const finalCheck = findClientReqOutcomeInSnapshot(
-    ctx.getLatestSnapshot() ?? ctx.getRoomClient()?.snapshot,
-    clientReqId
-  );
-  if (finalCheck) {
-    return finalCheck.status === "applied"
-      ? { ok: true }
-      : { ok: false, code: finalCheck.code, error: formatActionRejectionCode(finalCheck.code) };
-  }
-  return {
-    ok: false,
-    code: "ACTION_RECEIPT_TIMEOUT",
-    error: "The room did not confirm the action in time. Please try again.",
-  };
+  return !isSnapshotGameOver(cur?.snapshot ?? ctx.getLatestSnapshot());
 }
 
 export async function executeConfirmedRoomAction(
@@ -164,7 +134,11 @@ export async function executeConfirmedRoomAction(
     }
 
     if (typeof client.sendAction !== "function") {
-      return fallbackSubmitViaSocket(ctx, action);
+      return {
+        ok: false,
+        code: "SEND_ACTION_UNAVAILABLE",
+        error: "Room client does not support receipt-confirmed actions.",
+      };
     }
 
     const initialAlloc = client.allocation;
@@ -185,10 +159,23 @@ export async function executeConfirmedRoomAction(
 
       const submittedSnap = activeClient.snapshot ?? ctx.getLatestSnapshot();
       const submittedTick = submittedSnap?.tick ?? -1;
+      const activePlayerId = activeClient.allocation?.playerId ?? pinnedPlayerId;
+
+      // Synchronously compute fresh actionGuard from the latest SDK snapshot at send instant.
+      const guarded = attachFreshActionGuardFromSnapshot(submittedSnap, activePlayerId, action);
+      if (!guarded.ok) {
+        const failCode = "code" in guarded ? guarded.code : "ACTION_PRECONDITION_FAILED";
+        return {
+          ok: false,
+          code: failCode,
+          error: formatActionRejectionCode(failCode),
+        };
+      }
 
       try {
-        // @randseed/game-sdk 0.14.0 sendAction generates a fresh cryptographic actionId per attempt
-        const receipt = await activeClient.sendAction(action);
+        // Always delegate expectedTick + actionId to RoomClient.sendAction() using the SDK's active snapshot.
+        // HTTP 202 is only enqueued; only receipt.status === "applied" confirms execution.
+        const receipt = await activeClient.sendAction(guarded.payload);
         if (receipt.status === "applied") {
           return { ok: true };
         }
@@ -200,11 +187,8 @@ export async function executeConfirmedRoomAction(
           error: formatActionRejectionCode(rejectionCode),
         };
       } catch (err: unknown) {
-        if (err instanceof RoomClientError && err.code === "CAPABILITY_UNAVAILABLE") {
-          return fallbackSubmitViaSocket(ctx, action);
-        }
-
-        // Only retry when SDK 0.14.0 explicitly confirms a pre-enqueue stale_tick 409 conflict.
+        // Only auto-resubmit (up to MAX_STALE_TICK_RETRIES = 2) when SDK 0.14.0 explicitly confirms
+        // a pre-enqueue stale_tick 409. Ordinary 409, timeouts, or indeterminate receipts NEVER retry.
         const isStaleTickConflict =
           err instanceof RoomClientError &&
           err.status === 409 &&
@@ -239,6 +223,7 @@ export async function executeConfirmedRoomAction(
         }
 
         const intentCheck = isIntentStillValidOnNewerSnapshot(
+          initialSnap,
           nextSnap,
           nextAlloc?.playerId ?? pinnedPlayerId,
           action

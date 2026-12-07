@@ -1,26 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useGameStore } from '@/store/gameStore';
 import {
-  useUIStore,
-  selectShowTournamentHistory,
-  selectShowRules,
-  selectIsMuted,
-  selectShakeSeats,
-  selectIsTablePlayersOpen,
-  selectConfirmAction,
-  selectPersonaComboOffset,
+  useUIStore, selectShowTournamentHistory, selectShowRules, selectIsMuted,
+  selectShakeSeats, selectIsTablePlayersOpen, selectConfirmAction, selectPersonaComboOffset,
 } from '@/store/uiStore';
 import {
-  LogOut,
-  Volume2,
-  VolumeX,
-  Menu,
-  BookOpen,
-  TrendingUp,
-  Users,
-  Trophy,
-  Loader2,
-  Award,
+  LogOut, Volume2, VolumeX, Menu, BookOpen, TrendingUp, Users, Trophy, Loader2, Award,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { cn } from '@/lib/utils';
@@ -49,15 +34,9 @@ export function TournamentTableView({
   isSidebarOpen?: boolean;
 }) {
   const {
-    tables,
-    activeTableId,
-    currentUser,
-    joinTable,
-    leaveTable,
-    startGame,
-    gameRecords: allGameRecords,
-    refillGameCoins,
-    lastDailyClaimDay,
+    tables, activeTableId, currentUser, joinTable, leaveTable, startGame,
+    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay,
+    roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
   const uiStore = useUIStore();
@@ -100,8 +79,14 @@ export function TournamentTableView({
 
   const { isDealingAnim, dealingLabel } = useHoldemDealGate(table);
 
+  const isRoomInteractive =
+    roomStatus === 'connected' &&
+    hasReceivedRoomSnapshot &&
+    !isMatchTransitioning &&
+    !isActionPending;
+
   const handleStartGame = async () => {
-    if (!table || !currentUser) return;
+    if (!table || !currentUser || !isRoomInteractive) return;
     if (dealingRef.current || seatActionInFlightRef.current) return;
     if (table.status !== 'waiting') return;
 
@@ -113,12 +98,15 @@ export function TournamentTableView({
       setTimeout(() => setShakeSeats(false), 500);
       return;
     }
+    if (!table.actionGuards?.placeBets) return;
 
     try {
       dealingRef.current = true;
       setIsDealing(true);
-      lifecycle.setDealCountdown(null);
-      await startGame(table.id);
+      const res = await startGame(table.id);
+      if (res.ok) {
+        lifecycle.setDealCountdown(null);
+      }
     } finally {
       dealingRef.current = false;
       setIsDealing(false);
@@ -131,6 +119,7 @@ export function TournamentTableView({
     mySeats,
     isTournament: true,
     isDealing,
+    isRoomInteractive,
     isDealingAnim,
     onAutoDeal: () => {},
     onDealTimeout: (tableId, seatIndices) => {
@@ -179,7 +168,7 @@ export function TournamentTableView({
   };
 
   const handleSeatClick = async (seatIndex: number) => {
-    if (seatActionInFlightRef.current || dealingRef.current || pendingSeatIndex !== null) return;
+    if (!isRoomInteractive || seatActionInFlightRef.current || dealingRef.current || pendingSeatIndex !== null) return;
     if (table.status !== 'waiting') {
       setConfirmAction({
         title: 'Hand in Progress',
@@ -194,6 +183,7 @@ export function TournamentTableView({
 
     const seat = table.seats[seatIndex];
     if (!seat || seat.userId !== null) return;
+    if (!table.actionGuards?.joinSeatBySeat?.[String(seatIndex)]) return;
 
     soundManager.playClick(0);
 

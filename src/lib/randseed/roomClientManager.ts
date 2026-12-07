@@ -16,12 +16,7 @@ import {
 } from "./env";
 import { formatRoomErrorMessage } from "./errorFormat";
 import { getRuntimeClientInstance } from "./runtimeClient";
-import {
-  attachSocketFrameMonitor,
-  extractRecentActionOutcomesFromStateObj,
-  inspectSnapshotForSocketActionReceipts,
-  refreshRoomClientState,
-} from "./actionReceipts";
+import { extractRecentActionOutcomesFromStateObj } from "./actionReceipts";
 import {
   markAgentPlayerViewUnavailable,
   processSnapshotAgentPlayerView,
@@ -31,6 +26,7 @@ import {
   executeConfirmedRoomAction,
   isSnapshotGameOver,
 } from "./roomClientActions";
+import { attachFreshActionGuardFromSnapshot } from "./staleTickGuard";
 import { ensureWebSocketUrlCompat } from "./wsCompat";
 
 export {
@@ -244,7 +240,7 @@ export function getRandseedRoomSnapshot(): RoomSnapshot | undefined {
   if (activeLocalSimHost) {
     return activeLocalSimHost.getSnapshot() ?? latestRawSnapshot;
   }
-  return latestRawSnapshot ?? roomClientInstance?.snapshot;
+  return roomClientInstance?.snapshot ?? latestRawSnapshot;
 }
 
 export function disconnectRandseedRoom(): void {
@@ -348,11 +344,6 @@ export async function matchRandseedRoom(
               processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
               const players = readSafeRoomPlayers(roomClientInstance, snapshot);
               const nextState = extractSnapshotState(snapshot);
-              inspectSnapshotForSocketActionReceipts(
-                nextState,
-                snapshot.tick,
-                () => roomClientInstance
-              );
               if (nextState && snapshotListener) {
                 lastDeliveredSnapshotKey = getSnapshotKey(snapshot, players);
                 snapshotListener(nextState, cachedRoomAllocation, snapshot, players);
@@ -394,21 +385,11 @@ export async function matchRandseedRoom(
       latestRawSnapshot = snapshot;
       cachedRoomAllocation = roomClientInstance.allocation;
       processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
-      attachSocketFrameMonitor(
-        roomClientInstance,
-        () => roomClientInstance,
-        () => latestRawSnapshot
-      );
       notifyRoomStatusChange("connected", null);
       const players = readSafeRoomPlayers(roomClientInstance, snapshot);
       const snapKey = getSnapshotKey(snapshot, players);
       if (snapKey !== lastDeliveredSnapshotKey) {
         const nextState = extractSnapshotState(snapshot);
-        inspectSnapshotForSocketActionReceipts(
-          nextState,
-          snapshot.tick,
-          () => roomClientInstance
-        );
         if (nextState && snapshotListener) {
           lastDeliveredSnapshotKey = snapKey;
           snapshotListener(nextState, cachedRoomAllocation, snapshot, players);
@@ -445,7 +426,7 @@ export async function matchRandseedRoom(
 
 const actionCtx = {
   getRoomClient: () => roomClientInstance,
-  getLatestSnapshot: () => latestRawSnapshot,
+  getLatestSnapshot: () => roomClientInstance?.snapshot ?? latestRawSnapshot,
   getLocalSimHost: () => activeLocalSimHost,
   getRoomStatus: () => roomConnectionStatus,
   getRoomError: () => roomConnectionError,
@@ -467,8 +448,12 @@ export async function sendRandseedRoomAction(action: Record<string, JsonValue>):
   if (activeLocalSimHost) return (await activeLocalSimHost.sendAction(action)).ok;
   if (!roomClientInstance || roomClientInstance.status !== "connected") return false;
   try {
-    if (isSnapshotGameOver(latestRawSnapshot)) return false;
-    return roomClientInstance.sendSocketInput(action, { allowSameTick: true, force: true });
+    const snap = roomClientInstance.snapshot ?? latestRawSnapshot;
+    if (isSnapshotGameOver(snap)) return false;
+    const playerId = roomClientInstance.allocation?.playerId ?? cachedRoomAllocation?.playerId;
+    const guarded = attachFreshActionGuardFromSnapshot(snap, playerId, action);
+    if (!guarded.ok) return false;
+    return roomClientInstance.sendSocketInput(guarded.payload, { allowSameTick: true, force: true });
   } catch {
     return false;
   }
@@ -476,7 +461,7 @@ export async function sendRandseedRoomAction(action: Record<string, JsonValue>):
 
 export async function readyRandseedRoom(): Promise<void> {
   if (activeLocalSimHost || !roomClientInstance || roomClientInstance.status !== "connected") return;
-  if (!isSnapshotGameOver(latestRawSnapshot ?? roomClientInstance.snapshot)) return;
+  if (!isSnapshotGameOver(roomClientInstance.snapshot ?? latestRawSnapshot)) return;
   try { await roomClientInstance.readyForNextMatch(); } catch { /* not complete */ }
 }
 
@@ -491,6 +476,5 @@ export async function measureRandseedRoomRtt(timeoutMs?: number): Promise<number
 }
 
 export async function refreshRandseedRoomState(): Promise<void> {
-  if (activeLocalSimHost || !roomClientInstance || roomClientInstance.status !== "connected") return;
-  await refreshRoomClientState(() => roomClientInstance);
+  // Interactive state is strictly driven by RoomClient's own snapshot stream; never mutate via bare /state fetches.
 }

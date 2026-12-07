@@ -108,6 +108,8 @@ export const useGameStore = create<GameStore>((set, get) => {
     roomStatus: getRandseedRoomStatus(),
     roomError: getRandseedRoomError(),
     hasReceivedRoomSnapshot: false,
+    isMatchTransitioning: false,
+    isActionPending: false,
     personalArchive: createEmptyPersonalArchive(),
     personalArchiveStatus: 'idle',
     personalArchiveError: null,

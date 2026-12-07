@@ -2,7 +2,7 @@ import React from 'react';
 import { motion } from 'motion/react';
 import { Clock, Coins, Hourglass, Loader2, LogOut, Play, Trophy } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { PlayerSeat, Table } from '@/store/gameStore';
+import { useGameStore, type PlayerSeat, type Table } from '@/store/gameStore';
 import type { ShowdownDwellState } from '@/hooks/useTableLifecycle';
 import { getTableBotPersona } from '@/utils/tablePersonas';
 import { ActiveTurnHUD } from './ActiveTurnHUD';
@@ -56,6 +56,13 @@ export function TableBottomDock({
   onSkipShowdownDwell,
   onStandUpWaiting,
 }: TableBottomDockProps) {
+  const { roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending } =
+    useGameStore();
+  const isRoomBusy =
+    roomStatus !== 'connected' ||
+    !hasReceivedRoomSnapshot ||
+    isMatchTransitioning ||
+    isActionPending;
   const actionTimeLimit = table.settings.actionTimeLimit || 20;
   const maxWidthClass = isTournament ? 'max-w-[440px]' : 'max-w-[490px]';
 
@@ -110,8 +117,9 @@ export function TableBottomDock({
                   {onStandUpWaiting && (
                     <button
                       type="button"
+                      disabled={isRoomBusy}
                       onClick={() => onStandUpWaiting(myWaitingSeatIndex)}
-                      className="h-7 px-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-slate-200 hover:text-white text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors"
+                      className="h-7 px-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-slate-200 hover:text-white text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <LogOut className="w-3 h-3" />
                       <span>Stand Up</span>
@@ -214,8 +222,8 @@ export function TableBottomDock({
                 <button
                   type="button"
                   onClick={onSkipShowdownDwell}
-                  disabled={isDealing}
-                  className="h-7 px-2.5 rounded-lg bg-gradient-to-b from-[#e8c67d] to-[#b58a3a] hover:from-[#f2d490] hover:to-[#c49744] text-[#090d16] text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1 shrink-0 cursor-pointer shadow-sm"
+                  disabled={isDealing || isRoomBusy || !table.actionGuards?.placeBets}
+                  className="h-7 px-2.5 rounded-lg bg-gradient-to-b from-[#e8c67d] to-[#b58a3a] hover:from-[#f2d490] hover:to-[#c49744] text-[#090d16] text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1 shrink-0 cursor-pointer shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Play className="w-2.5 h-2.5 fill-current" />
                   <span>Next Hand</span>

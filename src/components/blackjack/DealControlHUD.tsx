@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Clock, Loader2, Play } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { Table } from '@/store/gameStore';
+import { useGameStore, type Table } from '@/store/gameStore';
 import { AutoDealButton } from './AutoDealButton';
 
 interface DealControlHUDProps {
@@ -44,6 +44,10 @@ export function DealControlHUD({
   onAutoDealToggle,
   className,
 }: DealControlHUDProps) {
+  const { roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending } = useGameStore();
+  const isRoomUnavailable =
+    roomStatus !== 'connected' || !hasReceivedRoomSnapshot || isMatchTransitioning;
+  const isMissingDealGuard = mySeats.length > 0 && !table.actionGuards?.placeBets;
   const isAnySeatNotReady = mySeats.some((sIdx) => !table.seats[sIdx]?.isReady);
   const dealStepKey = `${table.id}:${table.roundsPlayed ?? 0}:${table.status}:${mySeats.join(',')}:${isAnySeatNotReady ? 'unready' : 'ready'}`;
 
@@ -84,9 +88,15 @@ export function DealControlHUD({
   ).length;
   const minTournamentPlayers = Math.max(2, table.settings.tournament?.minSeats || 2);
   const needsMoreTournamentPlayers = isTournament && humanSeatedCount < minTournamentPlayers;
+  const isDealDisabled =
+    effectiveIsDealing ||
+    isActionPending ||
+    isRoomUnavailable ||
+    isMissingDealGuard ||
+    needsMoreTournamentPlayers;
 
   const handleDealClick = () => {
-    if (effectiveIsDealing || needsMoreTournamentPlayers) return;
+    if (isDealDisabled) return;
     if (mySeats.length === 0) {
       onDeal();
       return;
@@ -154,18 +164,23 @@ export function DealControlHUD({
             <button
               type="button"
               onClick={handleDealClick}
-              disabled={effectiveIsDealing || needsMoreTournamentPlayers}
+              disabled={isDealDisabled}
               className={cn(
-                'h-9 sm:h-10 px-4 sm:px-5 rounded-lg font-extrabold uppercase tracking-wider text-[11px] sm:text-xs whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 transition-all cursor-pointer',
-                needsMoreTournamentPlayers
+                'h-9 sm:h-10 px-4 sm:px-5 rounded-lg font-extrabold uppercase tracking-wider text-[11px] sm:text-xs whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed',
+                needsMoreTournamentPlayers || isRoomUnavailable || isMissingDealGuard
                   ? 'bg-white/10 text-slate-400 border border-white/10 cursor-not-allowed'
                   : 'bg-gradient-to-b from-[#e8c67d] to-[#b58a3a] hover:from-[#f2d490] hover:to-[#c49744] text-[#090d16] shadow-[0_3px_0_#7d5d21,0_5px_12px_rgba(0,0,0,0.45)] active:translate-y-[2px] active:shadow-[0_1px_0_#7d5d21]'
               )}
             >
-              {effectiveIsDealing ? (
+              {effectiveIsDealing || isActionPending ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Dealing...</span>
+                  <span>{effectiveIsDealing ? 'Dealing...' : 'Confirming...'}</span>
+                </>
+              ) : isRoomUnavailable || isMissingDealGuard ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{roomStatus === 'reconnecting' ? 'Reconnecting...' : 'Syncing...'}</span>
                 </>
               ) : needsMoreTournamentPlayers ? (
                 <span>
