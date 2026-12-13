@@ -5,7 +5,7 @@
     "buildDir": "dist"
   },
   "backend": {
-    "runtime": "node",
+    "runtime": "nodejs-22",
     "entrypoint": "room-server.mjs",
     "port": 8080
   },
