@@ -75,6 +75,7 @@ export const royalBlackjackGameServer: GameServer<
       persistentTable: true,
       playerViewMode: "private",
       playerViewSchemaVersion: 1,
+      activeRosterVersion: 1,
       guardedHumanActions: [...ALL_GUARDED_HUMAN_ACTIONS],
       resultDefinition: ROYAL_BLACKJACK_RESULT_DEFINITION,
       optionsSchema: {
