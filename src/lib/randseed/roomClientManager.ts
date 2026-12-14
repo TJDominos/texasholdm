@@ -12,6 +12,7 @@ import {
 import {
   isAiStudioHostedPreview,
   isPreviewSandboxAllowed,
+  RANDSEED_HOST_ORIGIN,
   resolveRoomBaseUrl,
 } from "./env";
 import { formatRoomErrorMessage } from "./errorFormat";
@@ -286,6 +287,8 @@ export async function matchRandseedRoom(
         lastDeliveredSnapshotKey = null;
         roomClientInstance = new RoomClient({
           baseUrl: resolveRoomBaseUrl(),
+          // The dev Play Worker requires Room observation v2.
+          ...(RANDSEED_HOST_ORIGIN === "https://dev.randseed.org" ? { observationProtocol: 2 as const } : {}),
           cloneSnapshots: false,
           refreshSession: async () => {
             const rt = getRuntimeClientInstance();
