@@ -3,7 +3,6 @@ import {
   ACTION_PRECONDITION_FAILED_CODE,
   validateGuardedActionPrecondition,
 } from "./actionGuard";
-import { getSynchronousDurableWallet, persistRoomWalletsToDurableStore } from "./durableLedger";
 import {
   ensureSoloHoldemOpponent,
   mapSeatIndexBeforePreparingSettledTable,
@@ -15,6 +14,7 @@ import {
   extendActiveTurnGraceForPlayer,
   settleAndCashOutPrivatePlayer,
   syncPlayerRegularBalanceAcrossTables,
+  walletBlockReason,
 } from "./walletAndPrivate";
 import {
   DEFAULT_GAME_COINS,
@@ -35,10 +35,17 @@ export function applyAuthoritativePlayerInput(
   playerId: string,
   data: BlackjackPlayerInput,
   broadcasts: unknown[],
-  isServerAgent = false
+  isServerAgent = false,
+  receivedAtMs?: number
 ): InputApplyOutcome {
   if (!data || typeof data !== "object" || typeof data.action !== "string") {
     return { status: "rejected", code: "INVALID_INPUT" };
+  }
+
+  const walletBlock = walletBlockReason(state, playerId);
+  if (walletBlock && data.action !== "sync_profile" &&
+      data.action !== "record_visit" && data.action !== "verify_table_code") {
+    return { status: "rejected", code: walletBlock };
   }
 
   // Validate guarded human action preconditions BEFORE any room/table state mutation.
@@ -60,19 +67,13 @@ export function applyAuthoritativePlayerInput(
   if (!state.durableWalletLoadedByPlayer) {
     state.durableWalletLoadedByPlayer = {};
   }
-  if (typeof state.walletCoins[playerId] !== "number") {
-    const syncLoaded = getSynchronousDurableWallet(playerId, state.matchId);
-    state.walletCoins[playerId] = syncLoaded.walletCoins;
-    state.durableWalletLoadedByPlayer[playerId] = syncLoaded.found;
-    if (syncLoaded.lastDailyClaimDay) {
-      if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
-      state.lastDailyClaimDayByPlayer[playerId] = syncLoaded.lastDailyClaimDay;
-    }
-    if (!syncLoaded.found) {
-      state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-    }
+  if (!state.walletLedger && typeof state.walletCoins[playerId] !== "number") {
+    state.walletCoins[playerId] = DEFAULT_GAME_COINS;
+    state.durableWalletLoadedByPlayer[playerId] = false;
+    state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
   }
-  if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {
+  if (state.mode === "regular" && typeof state.balances[playerId] !== "number" &&
+      typeof state.walletCoins[playerId] === "number") {
     state.balances[playerId] = state.walletCoins[playerId];
   }
 
@@ -104,13 +105,13 @@ export function applyAuthoritativePlayerInput(
     prepareNextBettingPhaseIfSettled(state, target);
     if (data.action === "unlock_table_balance" && isSubTable(target) && isPrivateBankrollRegularTable(target)) {
       if (target.phase === "betting" && !target.seats.some((s) => s.playerId === playerId)) {
-        settleAndCashOutPrivatePlayer(state, target, playerId, broadcasts, "leave_table");
+        settleAndCashOutPrivatePlayer(state, target, playerId, "leave_table");
       }
     }
     return { status: "applied" };
   }
 
-  const economyOutcome = applyEconomyTargetAction(state, target, playerId, data, broadcasts);
+  const economyOutcome = applyEconomyTargetAction(state, target, playerId, data, broadcasts, receivedAtMs);
   if (economyOutcome) return economyOutcome;
 
   if (data.action === "join_seat") {
@@ -187,7 +188,6 @@ export function applyAuthoritativePlayerInput(
         target.balances[playerId] = requestedBuyIn;
         if (!target.buyInsByPlayer) target.buyInsByPlayer = {};
         target.buyInsByPlayer[playerId] = (target.buyInsByPlayer[playerId] || 0) + requestedBuyIn;
-        persistRoomWalletsToDurableStore(state, [playerId]);
       }
       seat.playerId = playerId;
       seat.isReady = false;
@@ -271,7 +271,7 @@ export function applyAuthoritativePlayerInput(
       }
     }
     if (isSubTable(target) && isPrivateSession) {
-      const settled = settleAndCashOutPrivatePlayer(state, target, playerId, broadcasts, "leave_table");
+      const settled = settleAndCashOutPrivatePlayer(state, target, playerId, "leave_table");
       if (settled) leftAny = true;
     }
     if (leftAny && target.phase === "betting") {

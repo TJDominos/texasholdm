@@ -163,6 +163,7 @@ export interface SeatResult {
   action: string;
   score?: number;
   handRankLabel?: string;
+  cardsRevealed?: boolean;
 }
 
 export interface Table {
@@ -309,6 +310,9 @@ export interface GameStore {
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   hasReceivedRoomSnapshot: boolean;
+  walletStatus: 'pending' | 'in_use' | 'ready';
+  isWalletLoading: boolean;
+  walletLoadError: string | null;
   isMatchTransitioning: boolean;
   isActionPending: boolean;
   personalArchive: PersonalArchiveData;
@@ -321,6 +325,7 @@ export interface GameStore {
   fetchGameOwnerStatus: () => Promise<boolean>;
   login: (name: string, overrideUserId?: string, avatar?: string, isCreator?: boolean) => Promise<void>;
   reconnectRoom: () => Promise<void>;
+  loadWallet: () => Promise<void>;
   syncStateFromServer: (pullRemote?: boolean) => Promise<void>;
   setCreatorIdentity: (isCreator: boolean, creatorName?: string) => Promise<void>;
   verifyPublisher: () => Promise<boolean>;
@@ -350,7 +355,6 @@ export interface GameStore {
     seatIndex: number,
     amount: number
   ) => Promise<ActionOutcome>;
-  buyGameCoins: (usdAmount: number) => Promise<ActionOutcome>;
   placeBet: (tableId: string, seatIndex: number, amount: number, sideBets?: SideBets) => Promise<ActionOutcome>;
   placeBets: (tableId: string, seatIndices: number[], amount: number, sideBets?: SideBets) => Promise<ActionOutcome>;
   closeTable: (tableId: string) => Promise<void>;

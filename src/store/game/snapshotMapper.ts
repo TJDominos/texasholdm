@@ -14,6 +14,25 @@ export const sessionStartedAtMs = Date.now();
 const MASKED_CARD: PlayingCard = { suit: 'spades', value: 'A', isHidden: true };
 const CACHED_MASKED_DECK: PlayingCard[] = Array.from({ length: 320 }, () => MASKED_CARD);
 
+export function readRoomPlayerState(
+  raw: Record<string, any>,
+  playerId: string,
+  matchId: string,
+): Record<string, any> | null {
+  const state = unwrapOnlineRoomState(raw);
+  const privateState = state._privateState;
+  if (state.matchId !== matchId || !Array.isArray(state.seats) || state.seats.length === 0 ||
+      !state.seats.every((seat: unknown) => seat && typeof seat === 'object' && 'seatIndex' in seat) ||
+      !['betting', 'playing', 'dealer_turn', 'settled'].includes(state.phase) ||
+      state.self?.playerId !== playerId || privateState?.playerId !== playerId) return null;
+  if (privateState.walletStatus === 'pending' || privateState.walletStatus === 'in_use') {
+    return privateState.walletCoins === null ? state : null;
+  }
+  if ((privateState.walletStatus !== undefined && privateState.walletStatus !== 'ready') ||
+      !Number.isFinite(privateState.walletCoins) || privateState.walletCoins < 0) return null;
+  return state;
+}
+
 export function unwrapOnlineRoomState(
   raw: Record<string, any> | null | undefined
 ): Record<string, any> {
@@ -73,6 +92,21 @@ export function unwrapOnlineRoomState(
         walletCoins: nextWalletCoins,
         _privateState: privateState,
       };
+      if (typeof privateState.durableWalletLoaded === 'boolean') {
+        base.durableWalletLoadedByPlayer = { [pid]: privateState.durableWalletLoaded };
+      }
+      if (Object.hasOwn(privateState, 'lastDailyClaimDay')) {
+        base.lastDailyClaimDayByPlayer = { [pid]: privateState.lastDailyClaimDay };
+      }
+      if (privateState.tableBalances && base.customTables) {
+        base.customTables = { ...base.customTables };
+        for (const [tableId, balance] of Object.entries(privateState.tableBalances)) {
+          const table = base.customTables[tableId];
+          if (table && typeof balance === 'number') {
+            base.customTables[tableId] = { ...table, balances: { ...table.balances, [pid]: balance } };
+          }
+        }
+      }
     }
 
     if (Array.isArray(privateState.mySeats)) {
@@ -100,6 +134,7 @@ export function unwrapOnlineRoomState(
           hand: {
             ...s.hand,
             cards: privateHoleCards,
+            score: typeof mySeat.score === 'number' ? mySeat.score : s.hand.score,
             handRankLabel: mySeat.handRankLabel || s.hand.handRankLabel || '',
             bestFiveKeys:
               Array.isArray(mySeat.bestFiveKeys) && mySeat.bestFiveKeys.length > 0
@@ -250,8 +285,6 @@ export function mapRoomStateToTable(
   );
   const resolvedHouseIdForBal =
     (typeof roomState.houseId === 'string' && roomState.houseId) || existing?.houseId || 'system';
-  const isPrivateSession = mode === 'regular' && resolvedHouseIdForBal !== 'system' && hasPinCode;
-
   const buyInsByPlayer: Record<string, number> =
     roomState.buyInsByPlayer && typeof roomState.buyInsByPlayer === 'object'
       ? roomState.buyInsByPlayer
@@ -260,7 +293,7 @@ export function mapRoomStateToTable(
   const userBalances: Record<
     string,
     { balance: number; initialBuyIn: number; currency?: 'Gcoin' | 'Bonus' }
-  > = isPrivateSession ? {} : { ...(existing?.userBalances || {}) };
+  > = {};
 
   const startingBuyIn =
     mode === 'tournament'

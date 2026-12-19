@@ -1,6 +1,5 @@
 import { projectBlackjackRoomState } from "../platformContract";
 import { buildPlayerRoomActionGuards } from "./actionGuard";
-import { persistRoomWalletsToDurableStore } from "./durableLedger";
 import {
   DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC,
   deterministicTimestampMs,
@@ -11,6 +10,19 @@ import {
   type RoyalBlackjackRoomState,
   type TableExecutionTarget,
 } from "./types";
+
+export function walletBlockReason(
+  state: Partial<Pick<RoyalBlackjackRoomState, "walletLedger" | "walletCoins" | "matchId">>,
+  playerId: string,
+): "WALLET_LOADING" | "WALLET_IN_USE" | undefined {
+  const ledger = state.walletLedger;
+  if (!ledger) return;
+  if (!Object.hasOwn(ledger.accounts, playerId) || !Number.isFinite(state.walletCoins?.[playerId])) {
+    return "WALLET_LOADING";
+  }
+  const match = ledger.accounts[playerId].standing?.reservedByMatch;
+  if (match && match !== state.matchId) return "WALLET_IN_USE";
+}
 
 export function syncPlayerRegularBalanceAcrossTables(
   state: RoyalBlackjackRoomState,
@@ -40,28 +52,19 @@ export function syncPlayerRegularBalanceAcrossTables(
 export function recordPrivateSettlement(
   state: RoyalBlackjackRoomState,
   playerId: string,
-  settlement: PrivateSessionSettlement,
-  broadcasts?: unknown[]
+  settlement: PrivateSessionSettlement
 ): void {
   if (!state.recentPrivateSettlements) {
     state.recentPrivateSettlements = {};
   }
   const existing = state.recentPrivateSettlements[playerId] || [];
   state.recentPrivateSettlements[playerId] = [settlement, ...existing].slice(0, 10);
-  if (broadcasts) {
-    broadcasts.push({
-      type: "table:session_settled",
-      playerId,
-      settlement,
-    });
-  }
 }
 
 export function settleAndCashOutPrivatePlayer(
   state: RoyalBlackjackRoomState,
   target: OnlineSubTableState,
   playerId: string,
-  broadcasts?: unknown[],
   reason: PrivateSessionSettlement["reason"] = "leave_table",
   forceEvenIfSeated = false
 ): PrivateSessionSettlement | null {
@@ -101,22 +104,15 @@ export function settleAndCashOutPrivatePlayer(
     reason,
     timestamp: deterministicTimestampMs(state),
   };
-  recordPrivateSettlement(state, playerId, settlement, broadcasts);
-  persistRoomWalletsToDurableStore(state, [playerId]);
+  recordPrivateSettlement(state, playerId, settlement);
   return settlement;
 }
 
 export function settleAndClosePrivateRegularTable(
   state: RoyalBlackjackRoomState,
   ct: OnlineSubTableState,
-  broadcasts?: unknown[],
   reason: PrivateSessionSettlement["reason"] = "table_closed"
 ): void {
-  const affectedPlayers = new Set<string>();
-  if (ct.houseId && ct.houseId !== "system") {
-    affectedPlayers.add(ct.houseId);
-  }
-
   if (ct.phase === "betting") {
     for (const seat of ct.seats) {
       if (seat.playerId && seat.hand && seat.hand.bet > 0) {
@@ -144,8 +140,7 @@ export function settleAndClosePrivateRegularTable(
     ])
   );
   for (const pid of participantIds) {
-    affectedPlayers.add(pid);
-    settleAndCashOutPrivatePlayer(state, ct, pid, broadcasts, reason, true);
+    settleAndCashOutPrivatePlayer(state, ct, pid, reason, true);
   }
 
   if (ct.houseId && ct.houseId !== "system") {
@@ -173,7 +168,7 @@ export function settleAndClosePrivateRegularTable(
         reason,
         timestamp: deterministicTimestampMs(state),
       };
-      recordPrivateSettlement(state, ct.houseId, hostSettlement, broadcasts);
+      recordPrivateSettlement(state, ct.houseId, hostSettlement);
     }
   }
 
@@ -182,9 +177,6 @@ export function settleAndClosePrivateRegularTable(
   ct.deck = [];
   ct.roundHistory = [];
   ct.status = "closed";
-  if (affectedPlayers.size > 0) {
-    persistRoomWalletsToDurableStore(state, Array.from(affectedPlayers));
-  }
 }
 
 export function extendActiveTurnGraceForPlayer(
@@ -230,6 +222,8 @@ export function buildRoomPlayerViews(
       isGameOwner: ownerSet.has(pid),
       balance: state.balances?.[pid] || 0,
       walletCoins: state.walletCoins?.[pid] || 0,
+      durableWalletLoaded: state.durableWalletLoadedByPlayer?.[pid] ?? false,
+      lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
       mySeats: [],
       actionGuardsByTable: buildPlayerRoomActionGuards(state, pid),
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],
@@ -245,12 +239,16 @@ export function buildRoomPlayerViews(
       Array.isArray(basePriv.recentPrivateSettlements) && basePriv.recentPrivateSettlements.length > 0
         ? basePriv.recentPrivateSettlements
         : state.recentPrivateSettlements?.[pid] || [];
+    const walletBlock = walletBlockReason(state, pid);
+    const walletStatus = walletBlock === "WALLET_IN_USE" ? "in_use" : walletBlock ? "pending" : "ready";
     views[pid] = {
       ...(projection.publicState as Record<string, unknown>),
       self: {
         playerId: pid,
         privateState: {
           ...basePriv,
+          ...(state.walletLedger ? { walletStatus } : {}),
+          ...(walletBlock ? { walletCoins: null, balance: null } : {}),
           recentActionOutcomes: recentOutcomes,
           recentPrivateSettlements: recentSettlements,
         },
@@ -273,14 +271,15 @@ const roomPlayerViewsCache = new Map<
 
 export function buildCachedRoomPlayerViews(
   state: RoyalBlackjackRoomState,
-  rosterPlayers?: readonly string[]
+  rosterPlayers?: readonly string[],
+  refresh = false,
 ): Record<string, Record<string, unknown>> {
   const targetRoster = rosterPlayers !== undefined ? rosterPlayers : state.players || [];
   const rosterKey = targetRoster.join(",");
   const rev = typeof state.viewRev === "number" ? state.viewRev : 0;
   const cacheKey = state.matchId || "default";
 
-  if (rev > 0) {
+  if (rev > 0 && !refresh) {
     const cached = roomPlayerViewsCache.get(cacheKey);
     if (
       cached &&

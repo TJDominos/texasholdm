@@ -5,12 +5,15 @@ import {
   type AgentPlayerViewRequest,
 } from "../serverSdk/core";
 import type { HandStatus, PlayingCard } from "../../store/gameStore";
+import type { HoldemTableState } from "../holdem/types";
 import { projectBlackjackRoomState } from "../platformContract";
+import { isPublicHoldemHand } from "./handVisibility";
 import {
   buildPlayerRoomActionGuards,
   buildPlayerTableActionGuards,
 } from "./actionGuard";
 import type { RoomSeatState, RoyalBlackjackRoomState } from "./types";
+import { walletBlockReason } from "./walletAndPrivate";
 
 export function buildBlackjackAgentObservation(
   state: RoyalBlackjackRoomState,
@@ -90,6 +93,7 @@ export function buildCompactServerAgentPlayerViewProjection(
     balances: Record<string, number>;
     seats: RoomSeatState[];
     dealerHand: { cards: PlayingCard[]; score: number; status: HandStatus } | null;
+    holdem?: HoldemTableState | null;
     deck: PlayingCard[];
     currentTurnSeatIndex: number;
     roundsPlayed: number;
@@ -102,6 +106,7 @@ export function buildCompactServerAgentPlayerViewProjection(
     balances: rawState.balances || {},
     seats: Array.isArray(rawState.seats) ? rawState.seats : [],
     dealerHand: rawState.dealerHand || null,
+    holdem: rawState.holdem,
     deck: Array.isArray(rawState.deck) ? rawState.deck : [],
     currentTurnSeatIndex:
       typeof rawState.currentTurnSeatIndex === "number" ? rawState.currentTurnSeatIndex : -1,
@@ -121,6 +126,7 @@ export function buildCompactServerAgentPlayerViewProjection(
           balances: sub.balances || {},
           seats: sub.seats,
           dealerHand: sub.dealerHand || null,
+          holdem: sub.holdem,
           deck: Array.isArray(sub.deck) ? sub.deck : [],
           currentTurnSeatIndex:
             typeof sub.currentTurnSeatIndex === "number" ? sub.currentTurnSeatIndex : -1,
@@ -137,8 +143,6 @@ export function buildCompactServerAgentPlayerViewProjection(
     target.balances[playerId] !== undefined
       ? Math.floor(Number(target.balances[playerId]) || 0)
       : walletCoins;
-  const revealShowdown = target.phase === "settled" || target.phase === "dealer_turn";
-
   const mySeatIndices: number[] = [];
   const myHands: Array<{
     seatIndex: number;
@@ -164,7 +168,7 @@ export function buildCompactServerAgentPlayerViewProjection(
         });
       }
     }
-    const canSeeSeatCards = isMine || (revealShowdown && !seat.hand?.folded);
+    const canSeeSeatCards = isPublicHoldemHand(target.holdem, seat.hand?.folded);
     return {
       i: idx,
       p: seat.playerId || null,
@@ -173,8 +177,8 @@ export function buildCompactServerAgentPlayerViewProjection(
       h: seat.hand
         ? {
             c: (seat.hand.cards || []).map((c) => (canSeeSeatCards ? encodeAgentCard(c) : "??")),
-            s: seat.hand.score,
-            b: seat.hand.streetBet || 0,
+            s: canSeeSeatCards ? seat.hand.score : 0,
+            b: target.mode === "tournament" && target.phase === "betting" ? 0 : seat.hand.streetBet || 0,
             st: seat.hand.folded ? "folded" : seat.hand.allIn ? "all_in" : seat.hand.status,
           }
         : null,
@@ -184,13 +188,13 @@ export function buildCompactServerAgentPlayerViewProjection(
   const dealerCards = target.dealerHand
     ? (target.dealerHand.cards || []).map((card) => encodeAgentCard(card))
     : [];
-  const dealerVisibleScore = target.dealerHand?.score || 0;
+  const dealerVisibleScore = dealerCards.includes("??") ? 0 : target.dealerHand?.score || 0;
 
   const legalActions: string[] = [];
   const isPlaying = target.phase === "playing";
   const isTournament = target.mode === "tournament";
 
-  if (target.status !== "closed" && target.status !== "paused") {
+  if (!walletBlockReason(rawState, playerId) && target.status !== "closed" && target.status !== "paused") {
     if (target.phase === "betting" || target.phase === "settled") {
       if (mySeatIndices.length === 0 && target.seats.some((s) => !s.playerId)) {
         legalActions.push("join_seat");
@@ -210,11 +214,7 @@ export function buildCompactServerAgentPlayerViewProjection(
         target.currentTurnSeatIndex >= 0 ? target.seats[target.currentTurnSeatIndex] : null;
       if (activeSeat && activeSeat.playerId === playerId && activeSeat.hand?.status === "playing") {
         legalActions.push("fold");
-        const activeHoldem =
-          targetTableId === "table_1"
-            ? rawState.holdem
-            : rawState.customTables?.[targetTableId]?.holdem;
-        const toCall = Math.max(0, (activeHoldem?.currentBet || 0) - (activeSeat.hand.streetBet || 0));
+        const toCall = Math.max(0, (target.holdem?.currentBet || 0) - (activeSeat.hand.streetBet || 0));
         if (toCall === 0) legalActions.push("check");
         else legalActions.push("call");
         if (tableBalance > toCall) legalActions.push("raise");
@@ -227,9 +227,16 @@ export function buildCompactServerAgentPlayerViewProjection(
     isPlaying &&
     target.currentTurnSeatIndex >= 0 &&
     target.seats[target.currentTurnSeatIndex]?.playerId === playerId;
-  const visibleEvents = Array.isArray(request.committedEvents)
-    ? request.committedEvents.slice(-4)
-    : [];
+  const visibleEvents = request.committedEvents.flatMap((event) => {
+    if (!event || typeof event !== "object" || Array.isArray(event)) return [];
+    const { type, tableId, roundId } = event;
+    if (typeof tableId !== "string" || tableId !== targetTableId) return [];
+    if (type === "round:settled" && typeof roundId === "string") return [{ type, tableId, roundId }];
+    if (type === "round:dealt" || type === "holdem:street_advanced" || type === "holdem:showdown_reveal") {
+      return [{ type, tableId }];
+    }
+    return [];
+  }).slice(-4);
 
   return {
     publicState: {
