@@ -9,12 +9,7 @@ import {
 import type { PlayingCard, TournamentSettings } from "../../store/gameStore";
 import { gameRules } from "../../config/gameRules";
 import { LEGACY_FALLBACK_ROOT_SEED_HEX, shuffleShoeWithVrfRng } from "./deckAndVrf";
-import {
-  getPersistedPrimaryRoundHistory,
-  getPersistedRecentSettledRounds,
-  loadDurablePlayerWallet,
-  syncPlatformPlayerProfilesIntoState,
-} from "./durableLedger";
+import { syncPlatformPlayerProfilesIntoState } from "./platformSync";
 import { buildCachedRoomPlayerViews } from "./walletAndPrivate";
 import {
   DEFAULT_GAME_COINS,
@@ -30,7 +25,8 @@ import {
 } from "./types";
 
 export async function initializeRoyalBlackjackRoom(
-  config: MatchConfig
+  config: MatchConfig,
+  { hostedWallets = false } = {},
 ): Promise<InitResult<RoyalBlackjackRoomState>> {
   if (
     config.options !== undefined &&
@@ -90,10 +86,10 @@ export async function initializeRoyalBlackjackRoom(
   const winningRule = opts.winningRule === "dealer_wins_ties" ? "dealer_wins_ties" : "standard";
   const order = opts.order === "random" ? "random" : "sequential";
 
-  const carryover = (config.carryover as unknown as BlackjackCarryover | null) || null;
+  const carryover = hostedWallets ? null : (config.carryover as unknown as BlackjackCarryover | null) || null;
   const tournamentOpts = (opts.tournament as TournamentSettings | undefined) || undefined;
   const initialWallets =
-    opts.initialWalletCoins && typeof opts.initialWalletCoins === "object"
+    !hostedWallets && opts.initialWalletCoins && typeof opts.initialWalletCoins === "object"
       ? (opts.initialWalletCoins as Record<string, number>)
       : {};
 
@@ -109,14 +105,12 @@ export async function initializeRoyalBlackjackRoom(
   let totalTokensIssued = carryover?.totalTokensIssued || 0;
 
   for (const pid of config.players) {
-    if (typeof walletCoins[pid] !== "number") {
-      const loaded = await loadDurablePlayerWallet(pid, config.matchId);
-      walletCoins[pid] = loaded.walletCoins;
-      durableWalletLoadedByPlayer[pid] = loaded.found;
-      if (loaded.lastDailyClaimDay) lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
-      if (!loaded.found) totalTokensIssued += DEFAULT_GAME_COINS;
+    if (!hostedWallets && typeof walletCoins[pid] !== "number") {
+      walletCoins[pid] = DEFAULT_GAME_COINS;
+      durableWalletLoadedByPlayer[pid] = false;
+      totalTokensIssued += DEFAULT_GAME_COINS;
     }
-    if (mode === "regular" && typeof balances[pid] !== "number") {
+    if (!hostedWallets && mode === "regular" && typeof balances[pid] !== "number") {
       balances[pid] = walletCoins[pid];
     }
     if (!playerNames[pid] || playerNames[pid] === pid) {
@@ -152,9 +146,6 @@ export async function initializeRoyalBlackjackRoom(
         hand: null,
       }));
 
-  const persistedPrimary = getPersistedPrimaryRoundHistory();
-  const persistedSettled = getPersistedRecentSettledRounds();
-
   const state: RoyalBlackjackRoomState = {
     matchId: config.matchId,
     matchSeq: config.matchSeq,
@@ -176,6 +167,7 @@ export async function initializeRoyalBlackjackRoom(
     playerAvatars,
     balances,
     walletCoins,
+    ...(hostedWallets ? { walletLedger: { revision: 0, accounts: {} } } : {}),
     prizePoolCoins: carryover?.prizePoolCoins || 0,
     ...(tournamentOpts ? { tournament: tournamentOpts } : {}),
     tournamentHistory: carryover?.tournamentHistory || [],
@@ -193,12 +185,12 @@ export async function initializeRoyalBlackjackRoom(
     elapsedSeconds: 0,
     roundsPlayed: carryover?.roundsPlayed || 0,
     lastSettlementUnit: null,
-    lastRoundSummary: carryover?.lastRoundSummary || persistedPrimary[0] || null,
+    lastRoundSummary: carryover?.lastRoundSummary || null,
     roundHistory:
       Array.isArray(carryover?.roundHistory) && carryover.roundHistory.length > 0
         ? carryover.roundHistory.slice(0, 50)
-        : persistedPrimary.slice(0, 50),
-    matchSettledRounds: persistedSettled.slice(-100),
+        : [],
+    matchSettledRounds: [],
     matchTournamentResults: [],
     durableWalletLoadedByPlayer,
     lastDailyClaimDayByPlayer,

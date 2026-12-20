@@ -1,4 +1,4 @@
-import type { ChaCha20State } from "../serverSdk/core";
+import type { ChaCha20State, GameCommand } from "../serverSdk/core";
 import type {
   PlayingCard,
   HandStatus,
@@ -60,16 +60,15 @@ export type BlackjackPlayerInput = (
   | { action: "double_down"; tableId?: string; seatIndex: number }
   | { action: "split"; tableId?: string; seatIndex: number }
   | { action: "buy_insurance"; tableId?: string; seatIndex: number }
-  | { action: "claim_refill"; tableId?: string; claimDay?: string }
+  | { action: "claim_refill"; tableId?: string }
   | { action: "tip_player"; tableId?: string; toPlayerId: string; seatIndex?: number; amount: number }
   | { action: "buy_coins"; usdAmount: number }
   | { action: "ready_next"; tableId?: string }
+  | { action: "load_wallet" }
   | {
       action: "sync_profile";
       name?: string;
       avatar?: string;
-      restoredWalletCoins?: number;
-      restoredDailyClaimDay?: string;
     }
   | {
       action: "create_table";
@@ -260,6 +259,23 @@ export interface BlackjackCarryover {
   ownerPlayerIds?: string[];
 }
 
+export interface WalletStanding {
+  season: number;
+  netProfit: number;
+  handsPlayed: number;
+  handsWon: number;
+  blackjacks: number;
+  walletCoins: number;
+  updatedAtMs: number;
+  lastDailyClaimDay?: string;
+  reservedByMatch?: string;
+}
+
+export interface WalletAccount {
+  revision: number;
+  standing: WalletStanding | null;
+}
+
 export interface RoyalBlackjackRoomState {
   matchId: string;
   matchSeq: number;
@@ -281,6 +297,11 @@ export interface RoyalBlackjackRoomState {
   playerAvatars?: Record<string, string>;
   balances: Record<string, number>;
   walletCoins: Record<string, number>;
+  walletLedger?: {
+    revision: number;
+    accounts: Record<string, WalletAccount>;
+    commands?: GameCommand<BlackjackHostCommand>[];
+  };
   prizePoolCoins: number;
   tournament?: TournamentSettings;
   tournamentParticipants?: string[];
