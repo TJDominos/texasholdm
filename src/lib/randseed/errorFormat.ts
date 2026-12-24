@@ -13,6 +13,10 @@ export function formatRoomErrorMessage(err: unknown, fallback: string): string {
         return "Room scope changed during connection. Please reconnect.";
       case "ROOM_START_TIMEOUT":
         return "The online room did not finish starting in time.";
+      case "ROOM_TIMEOUT":
+        return "The room request timed out. Please try again.";
+      case "ROOM_AUTH_REFRESH_TIMEOUT":
+        return "Session renewal timed out while connecting to the room. Please reconnect.";
       case "ACTION_RECEIPT_TIMEOUT":
         return "The action timed out waiting for confirmation.";
       case "CAPABILITY_UNAVAILABLE":

@@ -22,22 +22,32 @@ export default async function versionBuildScenario({ assert }) {
     "server-sdk lock entry pins an exact commit SHA",
   );
 
-  // Verify resolveRoomBaseUrl preserves multi-segment Play/Preview/Sandbox path prefixes.
-  const prevWindow = globalThis.window;
-  try {
-    globalThis.window = {
-      location: { href: "https://dev.randseed.org/play/game-123/v2/t/table_2" },
-    };
-    const { resolveRoomBaseUrl } = await loadTsModule("src/lib/randseed/env.ts");
-    assert.equal(
-      resolveRoomBaseUrl(),
-      "https://dev.randseed.org/play/game-123/v2/",
-      "resolveRoomBaseUrl preserves multi-segment path prefix while stripping /t/table_2",
-    );
-  } finally {
-    if (prevWindow === undefined) delete globalThis.window;
-    else globalThis.window = prevWindow;
-  }
+  // Verify @randseed/game-sdk@0.19.0 shell-origin & relative-baseUrl contracts.
+  const envSrc = readFileSync(resolve(process.cwd(), "src/lib/randseed/env.ts"), "utf8");
+  const runtimeSrc = readFileSync(resolve(process.cwd(), "src/lib/randseed/runtimeClient.ts"), "utf8");
+  const bridgeSrc = readFileSync(resolve(process.cwd(), "src/lib/randseedAgentBridge.ts"), "utf8");
+  const roomSrc = readFileSync(resolve(process.cwd(), "src/lib/randseed/roomClientManager.ts"), "utf8");
+  const archiveSrc = readFileSync(resolve(process.cwd(), "src/lib/randseed/archiveApi.ts"), "utf8");
+
+  assert.equal(
+    /randseed-host-origin/.test(envSrc),
+    false,
+    "env.ts must not read private randseed-host-origin metadata",
+  );
+  assert.equal(
+    /\bhostOrigin\b/.test(runtimeSrc),
+    false,
+    "RuntimeClient must not pass hostOrigin under @randseed/game-sdk 0.19.0",
+  );
+  assert.ok(
+    /new\s+AgentGameBridge\s*\(\s*gameId\s*,\s*undefined\s*,\s*adapter\s*\)/.test(bridgeSrc),
+    "AgentGameBridge must pass undefined as second argument under @randseed/game-sdk 0.19.0",
+  );
+  assert.equal(
+    /\bbaseUrl\s*:/.test(roomSrc) || /\bbaseUrl\s*:/.test(archiveSrc),
+    false,
+    "RoomClient and Archive API calls should omit custom baseUrl so SDK preserves hosted relative ./ root",
+  );
 
   // Verify roomActionScope and reconciler isolate pending actions across match/room scope changes.
   const { createRoomActionReconciler, roomActionScope } = await loadTsModule(

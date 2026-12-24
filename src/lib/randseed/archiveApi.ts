@@ -5,7 +5,7 @@ import {
   type ArchiveHistoryPage,
   type MatchReplayResult,
 } from "@randseed/game-sdk";
-import { resolveRoomBaseUrl, safeGetRandseedGameId } from "./env";
+import { safeGetRandseedGameId } from "./env";
 import { getActiveLocalSimHost, getRandseedRoomAllocation } from "./roomClientManager";
 
 export interface PersonalArchiveFetchResult {
@@ -38,7 +38,6 @@ export async function fetchAllRandseedMatchHistory(options?: {
 
   const pageSize = Math.min(100, Math.max(1, Math.trunc(options?.pageSize ?? 100)));
   const maxPages = Math.max(1, Math.trunc(options?.maxPages ?? 10));
-  const baseUrl = resolveRoomBaseUrl();
   const allItems: ArchiveHistoryEntry[] = [];
   let total = 0;
 
@@ -48,7 +47,6 @@ export async function fetchAllRandseedMatchHistory(options?: {
       const page = await fetchPlayerMatchHistory({
         gameId,
         playerId: "me",
-        baseUrl,
         limit: pageSize,
         offset,
       });
@@ -90,9 +88,8 @@ export async function fetchRandseedMatchHistory(options?: {
   try {
     return await fetchPlayerMatchHistory({
       gameId,
-      baseUrl: resolveRoomBaseUrl(),
-      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
-      ...(options?.offset !== undefined ? { offset: options.offset } : {}),
+      limit: options?.limit,
+      offset: options?.offset,
     });
   } catch {
     return null;
@@ -106,7 +103,6 @@ export async function fetchRandseedMatchReplay(matchId: string): Promise<MatchRe
     return await fetchMatchReplay({
       gameId,
       matchId,
-      baseUrl: resolveRoomBaseUrl(),
     });
   } catch {
     return null;

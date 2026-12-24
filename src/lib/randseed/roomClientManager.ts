@@ -11,10 +11,8 @@ import {
 import {
   isAiStudioHostedPreview,
   isPreviewSandboxAllowed,
-  resolveRoomBaseUrl,
 } from "./env";
 import { formatRoomErrorMessage } from "./errorFormat";
-import { getRuntimeClientInstance } from "./runtimeClient";
 import { extractRoomSnapshotState, getRoomSnapshotKey } from "./roomSnapshotKey";
 import {
   markAgentPlayerViewUnavailable,
@@ -273,21 +271,8 @@ export async function matchRandseedRoom(
         lastDeliveredSnapshotKey = null;
         clientEpoch = connectionGate.beginEpoch();
         const client = new RoomClient({
-          baseUrl: resolveRoomBaseUrl(),
           observationProtocol: 2,
           cloneSnapshots: false,
-          refreshSession: async () => {
-            const rt = getRuntimeClientInstance();
-            if (!rt) return false;
-            const caps = rt.getCapabilities();
-            if (caps.length > 0 && !caps.includes("room.refreshSession")) return false;
-            try {
-              const res = await rt.refreshRoomSession();
-              return Boolean(res?.renewed);
-            } catch {
-              return false;
-            }
-          },
           onStatusChange: (nextStatus) => {
             if (activeLocalSimHost || roomClientInstance !== client) return;
             if (!connectionGate.applyStatus(clientEpoch, nextStatus)) return;

@@ -1,7 +1,6 @@
 import {
   MAX_RUNTIME_FRAME_WIDTH,
   getRandseedGameId,
-  getRandseedHostOrigin,
   type RuntimeViewportDeclaration,
 } from "@randseed/game-sdk";
 
@@ -32,16 +31,7 @@ export function safeGetRandseedGameId(): string {
   }
 }
 
-export function safeGetRandseedHostOrigin(): string {
-  try {
-    return getRandseedHostOrigin() || "";
-  } catch {
-    return "";
-  }
-}
-
 export const RANDSEED_GAME_ID = safeGetRandseedGameId();
-export const RANDSEED_HOST_ORIGIN = safeGetRandseedHostOrigin();
 export const GAME_SLUG = "royal-blackjack";
 
 /**
@@ -58,21 +48,6 @@ export function isRandseedPlatformHosted(): boolean {
     host === "randseedplay.com"
   ) {
     return true;
-  }
-  if (typeof document !== "undefined") {
-    const metaHostOrigin = document
-      .querySelector('meta[name="randseed-host-origin"]')
-      ?.getAttribute("content");
-    if (metaHostOrigin && metaHostOrigin.trim()) {
-      return true;
-    }
-    const metaGameId = document
-      .querySelector('meta[name="randseed-game-id"]')
-      ?.getAttribute("content")
-      ?.trim();
-    if (metaGameId && metaGameId !== "royal-blackjack-preview") {
-      return true;
-    }
   }
   const resolvedId = safeGetRandseedGameId();
   if (resolvedId && resolvedId !== "royal-blackjack-preview") {
@@ -104,17 +79,4 @@ export function isAiStudioHostedPreview(): boolean {
   if (isRandseedPlatformHosted()) return false;
   const host = (window.location?.hostname || "").toLowerCase();
   return host.endsWith(".run.app") || host.includes("aistudio");
-}
-
-export function resolveRoomBaseUrl(): string {
-  try {
-    const cur = new URL(window.location.href);
-    const cleanedPath = cur.pathname.replace(/\/(?:t|host|manage)(?:\/.*)?$/, "/");
-    const basePath = cleanedPath.endsWith("/")
-      ? cleanedPath
-      : cleanedPath.replace(/[^/]*$/, "");
-    return new URL(basePath || "/", cur.origin).href;
-  } catch {
-    return new URL("./", window.location.href).href;
-  }
 }

@@ -23,14 +23,12 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   if (runtimeClientInstance) return runtimeClientInstance;
 
   runtimeInitPromise = (async () => {
+    let client: RuntimeClient | null = null;
     try {
-      const client = new RuntimeClient({
+      client = new RuntimeClient({
         viewport: DEFAULT_RUNTIME_VIEWPORT,
         readinessMode: "game",
-        timeoutMs: 1000,
       });
-
-      runtimeClientInstance = client;
 
       client.onStateChanged((nextState) => {
         const muted = !!nextState?.sound?.muted;
@@ -39,6 +37,8 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
       });
 
       const initialState = await client.connect();
+      runtimeClientInstance = client;
+
       if (initialState?.sound) {
         const muted = !!initialState.sound.muted;
         useUIStore.getState().setIsMuted(muted);
@@ -47,6 +47,11 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
 
       return client;
     } catch {
+      try {
+        client?.disconnect();
+      } catch {
+        // Ignore cleanup errors when Player Shell channel is unavailable
+      }
       runtimeClientInstance = null;
       return null;
     } finally {

@@ -46,7 +46,6 @@ export {
   DESIGN_VIEWPORT_HEIGHT,
   DEFAULT_RUNTIME_VIEWPORT,
   RANDSEED_GAME_ID,
-  RANDSEED_HOST_ORIGIN,
   GAME_SLUG,
   formatOpaquePlayerId,
   isRandseedPlatformHosted,
