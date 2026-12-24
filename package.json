@@ -1,7 +1,7 @@
 {
   "dependencies": {
     "@google/genai": "^1.29.0",
-    "@randseed/game-sdk": "0.18.0",
+    "@randseed/game-sdk": "0.19.0",
     "@randseed/server-sdk": "git+https://github.com/RandSeedOrg/RandseedSDK.git#3490ca0ba1d41b15ae287e5a6d19c0e3d7e5d052",
     "@tailwindcss/vite": "^4.1.14",
     "@types/cors": "^2.8.19",
