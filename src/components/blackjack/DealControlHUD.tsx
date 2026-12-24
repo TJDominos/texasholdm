@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Clock, Loader2, Play } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useGameStore, type Table } from '@/store/gameStore';
+import { soundManager } from '@/lib/sounds';
 import { AutoDealButton } from './AutoDealButton';
 
 interface DealControlHUDProps {
@@ -163,6 +164,9 @@ export function DealControlHUD({
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
+              onPointerDown={(e) => {
+                if (!isDealDisabled && e.button === 0) soundManager.playPress();
+              }}
               onClick={handleDealClick}
               disabled={isDealDisabled}
               className={cn(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Table, User } from '@/store/gameStore';
 import type { ChipFlightEvent } from '../PokerChipsFX';
 import {
@@ -71,7 +71,7 @@ export function useChipFlights({
   }, []);
 
   // 1. Bet / Blind / Call / Raise chip slide from seats -> center pot
-  useEffect(() => {
+  useLayoutEffect(() => {
     const curHandId = holdem?.handId ?? 0;
     const prev = prevBetTrackRef.current;
     const isSameTable = prev.tableId === table.id;

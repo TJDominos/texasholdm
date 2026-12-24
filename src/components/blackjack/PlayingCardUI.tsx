@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { motion } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { PlayingCard as PlayingCardType } from '@/store/gameStore';
@@ -201,15 +201,18 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   );
   const mountPanRef = useRef(pan);
 
+  useLayoutEffect(() => {
+    const cancelSound = soundManager.playCardDeal(mountPanRef.current, mountDelaySecRef.current);
+    return () => {
+      cancelSound();
+    };
+  }, []);
+
   useEffect(() => {
-    const soundTimer = setTimeout(() => {
-      soundManager.playCardDeal(mountPanRef.current);
-    }, mountDelayMsRef.current);
     const landTimer = setTimeout(() => {
       setHasLanded(true);
     }, mountDelayMsRef.current + Math.round(CARD_FLIGHT_SEC * 1000) + 40);
     return () => {
-      clearTimeout(soundTimer);
       clearTimeout(landTimer);
     };
   }, []);

@@ -54,6 +54,9 @@ export function AutoDealButton({
               ? 'Auto Deal: ON (Click to turn off)'
               : 'Auto Deal: OFF (Press to enable)'
           }
+          onPointerDown={(e) => {
+            if (e.button === 0) soundManager.playPress();
+          }}
           onClick={() => {
             soundManager.playClick();
             onToggle();

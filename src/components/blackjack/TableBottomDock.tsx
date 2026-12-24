@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 import { useGameStore, type PlayerSeat, type Table } from '@/store/gameStore';
 import type { ShowdownDwellState } from '@/hooks/useTableLifecycle';
 import { getTableBotPersona } from '@/utils/tablePersonas';
+import { soundManager } from '@/lib/sounds';
 import { ActiveTurnHUD } from './ActiveTurnHUD';
 import { AutoDealButton } from './AutoDealButton';
 import { DealControlHUD } from './DealControlHUD';
@@ -118,6 +119,9 @@ export function TableBottomDock({
                     <button
                       type="button"
                       disabled={isRoomBusy}
+                      onPointerDown={(e) => {
+                        if (!isRoomBusy && e.button === 0) soundManager.playPress();
+                      }}
                       onClick={() => onStandUpWaiting(myWaitingSeatIndex)}
                       className="h-7 px-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-slate-200 hover:text-white text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
@@ -221,6 +225,11 @@ export function TableBottomDock({
               {showdownDwell.canSkip && mySeats.length > 0 ? (
                 <button
                   type="button"
+                  onPointerDown={(e) => {
+                    if (!(isDealing || isRoomBusy || !table.actionGuards?.placeBets) && e.button === 0) {
+                      soundManager.playPress();
+                    }
+                  }}
                   onClick={onSkipShowdownDwell}
                   disabled={isDealing || isRoomBusy || !table.actionGuards?.placeBets}
                   className="h-7 px-2.5 rounded-lg bg-gradient-to-b from-[#e8c67d] to-[#b58a3a] hover:from-[#f2d490] hover:to-[#c49744] text-[#090d16] text-[10px] font-extrabold uppercase tracking-wider flex items-center gap-1 shrink-0 cursor-pointer shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"

@@ -6,6 +6,7 @@ import { PlayerSeat, User, useGameStore } from '@/store/gameStore';
 import { useUIStore, selectPersonaComboOffset } from '@/store/uiStore';
 import { getAvatarUrl } from '@/utils/avatar';
 import { getTableBotPersona } from '@/utils/tablePersonas';
+import { soundManager } from '@/lib/sounds';
 
 interface TableSeatButtonProps {
   tableId?: string;
@@ -184,6 +185,9 @@ export function TableSeatButton({
             : `Sit at Seat ${displaySeatNum}`
         }
         disabled={isDisabled}
+        onPointerDown={(e) => {
+          if (!isDisabled && e.button === 0) soundManager.playPress();
+        }}
         onClick={handleSeatClick}
         animate={shakeSeats && !isSelected && !isSeated ? { x: [-8, 8, -8, 8, 0] } : {}}
         transition={{ duration: 0.35 }}

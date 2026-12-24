@@ -95,6 +95,12 @@ export function ActiveTurnHUD({
     lockedStep?.key === currentStepKey;
   const pendingAction = lockedStep?.key === currentStepKey ? lockedStep.action : null;
 
+  const handlePressClick = (e: React.PointerEvent, disabled?: boolean) => {
+    if (!disabled && e.button === 0) {
+      soundManager.playPress();
+    }
+  };
+
   const runAction = async (label: string, fn: () => Promise<{ ok?: boolean } | unknown>) => {
     if (isRoomLocked || lockedStepKeyRef.current === currentStepKey) return;
     lockedStepKeyRef.current = currentStepKey;
@@ -198,6 +204,7 @@ export function ActiveTurnHUD({
                   key={preset.label}
                   type="button"
                   disabled={isStepLocked}
+                  onPointerDown={(e) => handlePressClick(e, isStepLocked)}
                   onClick={() => {
                     soundManager.playClick();
                     setRaiseTarget(preset.value);
@@ -225,6 +232,9 @@ export function ActiveTurnHUD({
             <button
               type="button"
               disabled={isStepLocked || raiseTarget <= minRaiseTotal}
+              onPointerDown={(e) =>
+                handlePressClick(e, isStepLocked || raiseTarget <= minRaiseTotal)
+              }
               onClick={() => {
                 soundManager.playClick();
                 setRaiseTarget((v) => clampRaise(v - bigBlind));
@@ -284,6 +294,7 @@ export function ActiveTurnHUD({
                       key={`tick-btn-${tick.pct}`}
                       type="button"
                       disabled={isStepLocked}
+                      onPointerDown={(e) => handlePressClick(e, isStepLocked)}
                       onClick={() => {
                         soundManager.playClick();
                         setRaiseTarget(tickVal);
@@ -312,6 +323,9 @@ export function ActiveTurnHUD({
             <button
               type="button"
               disabled={isStepLocked || raiseTarget >= maxStreetTotal}
+              onPointerDown={(e) =>
+                handlePressClick(e, isStepLocked || raiseTarget >= maxStreetTotal)
+              }
               onClick={() => {
                 soundManager.playClick();
                 setRaiseTarget((v) => clampRaise(v + bigBlind));
@@ -329,6 +343,7 @@ export function ActiveTurnHUD({
           <button
             type="button"
             disabled={isStepLocked}
+            onPointerDown={(e) => handlePressClick(e, isStepLocked)}
             onClick={() => void runAction('fold', () => fold(tableId, activeSeatIndex))}
             className="h-9 sm:h-[36px] px-2.5 rounded-lg bg-[#261217] hover:bg-[#381820] border border-[#e11d48]/40 text-[#fda4af] font-bold uppercase tracking-wider text-[11px] sm:text-xs whitespace-nowrap shrink-0 shadow-sm transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
           >
@@ -339,6 +354,7 @@ export function ActiveTurnHUD({
             <button
               type="button"
               disabled={isStepLocked}
+              onPointerDown={(e) => handlePressClick(e, isStepLocked)}
               onClick={() => void runAction('check', () => check(tableId, activeSeatIndex))}
               className="h-9 sm:h-[36px] px-2.5 rounded-lg bg-[#0e2620] hover:bg-[#15362d] border border-[#34d399]/40 text-[#6ee7b7] font-bold uppercase tracking-wider text-[11px] sm:text-xs whitespace-nowrap shrink-0 shadow-sm transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
             >
@@ -348,6 +364,7 @@ export function ActiveTurnHUD({
             <button
               type="button"
               disabled={isStepLocked}
+              onPointerDown={(e) => handlePressClick(e, isStepLocked)}
               onClick={() =>
                 void runAction('call', () =>
                   isCallAllIn
@@ -369,6 +386,7 @@ export function ActiveTurnHUD({
             <button
               type="button"
               disabled={isStepLocked}
+              onPointerDown={(e) => handlePressClick(e, isStepLocked)}
               onClick={() =>
                 void runAction('raise', () =>
                   isRaiseAllIn
@@ -386,6 +404,7 @@ export function ActiveTurnHUD({
             <button
               type="button"
               disabled={isStepLocked || playerStack <= 0}
+              onPointerDown={(e) => handlePressClick(e, isStepLocked || playerStack <= 0)}
               onClick={() => void runAction('all_in', () => allIn(tableId, activeSeatIndex))}
               className="h-9 sm:h-[36px] px-2.5 rounded-lg bg-gradient-to-b from-[#e8c67d] to-[#b58a3a] hover:from-[#f2d490] hover:to-[#c49744] text-[#090d16] font-extrabold uppercase tracking-wider text-[11px] sm:text-xs whitespace-nowrap shrink-0 shadow-sm transition-transform active:scale-95 disabled:opacity-45 cursor-pointer tabular-nums"
             >
