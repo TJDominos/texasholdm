@@ -1,7 +1,6 @@
 import {
   AgentGameBridge,
   getRandseedGameId,
-  getRandseedHostOrigin,
   type AgentCapabilities,
   type AgentGameAdapter,
   type JsonValue,
@@ -35,20 +34,6 @@ function runAgentStoreCall(fn: () => Promise<unknown>): void {
   }
 }
 
-function resolveTrustedShellOrigin(): string | undefined {
-  const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
-  const configured =
-    typeof metaEnv?.VITE_RANDSEED_PLAYER_SHELL_ORIGIN === "string"
-      ? metaEnv.VITE_RANDSEED_PLAYER_SHELL_ORIGIN.trim()
-      : "";
-  if (configured) return configured;
-  try {
-    return getRandseedHostOrigin() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function initRandseedAgentBridge(): AgentGameBridge | null {
   if (typeof window === "undefined") return null;
   if (agentBridgeInstance && agentBridgeStarted) return agentBridgeInstance;
@@ -59,8 +44,7 @@ export function initRandseedAgentBridge(): AgentGameBridge | null {
   } catch {
     gameId = undefined;
   }
-  const shellOrigin = resolveTrustedShellOrigin();
-  if (!gameId || !shellOrigin) {
+  if (!gameId) {
     return null;
   }
 
@@ -73,7 +57,7 @@ export function initRandseedAgentBridge(): AgentGameBridge | null {
         console.warn("[RandSeed AgentGameBridge]", err);
       },
     };
-    const bridge = new AgentGameBridge(gameId, shellOrigin, adapter);
+    const bridge = new AgentGameBridge(gameId, undefined, adapter);
     bridge.start();
     agentBridgeInstance = bridge;
     agentBridgeStarted = true;

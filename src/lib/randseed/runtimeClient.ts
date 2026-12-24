@@ -7,11 +7,7 @@ import {
 } from "@randseed/game-sdk";
 import { useUIStore } from "@/store/uiStore";
 import { soundManager } from "@/lib/sounds";
-import {
-  DEFAULT_RUNTIME_VIEWPORT,
-  isRandseedPlatformHosted,
-  safeGetRandseedHostOrigin,
-} from "./env";
+import { DEFAULT_RUNTIME_VIEWPORT } from "./env";
 
 let runtimeClientInstance: RuntimeClient | null = null;
 let runtimeInitPromise: Promise<RuntimeClient | null> | null = null;
@@ -26,15 +22,9 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   if (runtimeInitPromise) return runtimeInitPromise;
   if (runtimeClientInstance) return runtimeClientInstance;
 
-  const hostOrigin = safeGetRandseedHostOrigin();
-  if (!hostOrigin && !isRandseedPlatformHosted()) {
-    return null;
-  }
-
   runtimeInitPromise = (async () => {
     try {
       const client = new RuntimeClient({
-        ...(hostOrigin ? { hostOrigin } : {}),
         viewport: DEFAULT_RUNTIME_VIEWPORT,
         readinessMode: "game",
         timeoutMs: 1000,
