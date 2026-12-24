@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "targetObservationProtocol": 2,
+  "capabilities": ["room", "persistence", "guardV2", "sdk"],
+  "room": {
+    "players": ["p1", "p2"]
+  },
+  "scenarios": ["cold-start", "multi-room", "clock", "version-build"]
+}

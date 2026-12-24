@@ -1,7 +1,6 @@
 import {
   RoomClient,
   RoomClientError,
-  peekRoomSnapshotState,
   type JsonValue,
   type RoomConnectionStatus,
   type RoomMatch,
@@ -12,12 +11,11 @@ import {
 import {
   isAiStudioHostedPreview,
   isPreviewSandboxAllowed,
-  RANDSEED_HOST_ORIGIN,
   resolveRoomBaseUrl,
 } from "./env";
 import { formatRoomErrorMessage } from "./errorFormat";
 import { getRuntimeClientInstance } from "./runtimeClient";
-import { readPrivateActionOutcomes } from "./actionReceipts";
+import { extractRoomSnapshotState, getRoomSnapshotKey } from "./roomSnapshotKey";
 import {
   markAgentPlayerViewUnavailable,
   processSnapshotAgentPlayerView,
@@ -29,6 +27,7 @@ import {
 } from "./roomClientActions";
 import { attachFreshActionGuardFromSnapshot } from "./staleTickGuard";
 import { createRoomActionReconciler } from "./roomActionReconciliation";
+import { createRoomConnectionGate } from "./roomConnectionGate";
 import { ensureWebSocketUrlCompat } from "./wsCompat";
 
 export {
@@ -67,6 +66,7 @@ let matchInFlightPromise: Promise<{
 } | null> | null = null;
 let confirmedActionChain: Promise<unknown> = Promise.resolve();
 const actionReconciler = createRoomActionReconciler();
+const connectionGate = createRoomConnectionGate();
 
 async function loadLocalSimRoomHost() {
   const mod = await import("../localSimRoomHost");
@@ -123,35 +123,13 @@ function readSafeRoomPlayers(room: RoomClient | null, snapshot?: RoomSnapshot): 
 }
 
 function getSnapshotKey(snapshot: RoomSnapshot, players?: RoomPlayer[]): string {
-  const rosterSig = Array.isArray(players)
-    ? players
-        .map(
-          (p) =>
-            `${p.playerId}:${p.displayName ?? ""}:${p.avatarUrl ?? ""}:${
-              p.isGameCreator === true ? "1" : p.isGameCreator === false ? "0" : ""
-            }`
-        )
-        .join(",")
-    : "";
-  const broadcastLen = Array.isArray(snapshot.broadcasts) ? snapshot.broadcasts.length : 0;
-  const stateRec =
-    snapshot.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
-      ? (snapshot.state as Record<string, unknown>)
-      : null;
-  const viewRev = typeof stateRec?.viewRev === "number" ? stateRec.viewRev : 0;
   const allocPlayerId =
     cachedRoomAllocation?.playerId ?? roomClientInstance?.allocation?.playerId ?? "";
-  const outcomesLen = readPrivateActionOutcomes(stateRec, allocPlayerId).length;
-  return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${outcomesLen}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
+  return getRoomSnapshotKey(snapshot, allocPlayerId, players);
 }
 
 function extractSnapshotState(snapshot: RoomSnapshot): Record<string, unknown> | null {
-  const validated = peekRoomSnapshotState<Record<string, JsonValue>>(
-    snapshot,
-    (val: JsonValue): val is Record<string, JsonValue> =>
-      Boolean(val && typeof val === "object" && !Array.isArray(val))
-  );
-  return validated as Record<string, unknown>;
+  return extractRoomSnapshotState(snapshot);
 }
 
 async function activateLocalSimFallback(): Promise<{
@@ -215,7 +193,11 @@ export function getRandseedCurrentPlayerProfile(playerIdOverride?: string): Room
 
 export function isRandseedRoomConnected(): boolean {
   if (activeLocalSimHost) return true;
-  return Boolean(roomClientInstance && roomClientInstance.status === "connected");
+  return Boolean(
+    roomClientInstance &&
+      roomClientInstance.status === "connected" &&
+      connectionGate.isInputReady()
+  );
 }
 
 export function getRandseedRoomStatus(): RoomConnectionStatus {
@@ -247,6 +229,7 @@ export function getRandseedRoomSnapshot(): RoomSnapshot | undefined {
 }
 
 export function disconnectRandseedRoom(): void {
+  connectionGate.close();
   if (activeLocalSimHost) {
     activeLocalSimHost.disconnect();
     activeLocalSimHost = null;
@@ -285,12 +268,13 @@ export async function matchRandseedRoom(
 
     try {
       ensureWebSocketUrlCompat();
+      let clientEpoch = connectionGate.getEpoch();
       if (!roomClientInstance) {
         lastDeliveredSnapshotKey = null;
-        roomClientInstance = new RoomClient({
+        clientEpoch = connectionGate.beginEpoch();
+        const client = new RoomClient({
           baseUrl: resolveRoomBaseUrl(),
-          // The dev Play Worker requires Room observation v2.
-          ...(RANDSEED_HOST_ORIGIN === "https://dev.randseed.org" ? { observationProtocol: 2 as const } : {}),
+          observationProtocol: 2,
           cloneSnapshots: false,
           refreshSession: async () => {
             const rt = getRuntimeClientInstance();
@@ -305,7 +289,8 @@ export async function matchRandseedRoom(
             }
           },
           onStatusChange: (nextStatus) => {
-            if (activeLocalSimHost) return;
+            if (activeLocalSimHost || roomClientInstance !== client) return;
+            if (!connectionGate.applyStatus(clientEpoch, nextStatus)) return;
             if (
               isAiStudioHostedPreview() &&
               (nextStatus === "error" || nextStatus === "closed")
@@ -316,39 +301,45 @@ export async function matchRandseedRoom(
             notifyRoomStatusChange(nextStatus);
           },
           onError: (err) => {
-            if (activeLocalSimHost) return;
-            const currentStatus = roomClientInstance?.status;
+            if (activeLocalSimHost || roomClientInstance !== client) return;
+            const currentStatus = client.status;
             const isReconnecting =
               (err instanceof RoomClientError && err.code === "RECONNECTING") ||
               currentStatus === "reconnecting";
+            const nextStatus: RoomConnectionStatus = isReconnecting ? "reconnecting" : "error";
+            if (!connectionGate.applyStatus(clientEpoch, nextStatus)) return;
             if (isAiStudioHostedPreview() && !isReconnecting) {
               void activateLocalSimFallback();
               return;
             }
             notifyRoomStatusChange(
-              isReconnecting ? "reconnecting" : "error",
+              nextStatus,
               formatRoomErrorMessage(err, "Failed to connect to the online room.")
             );
           },
-          onAgentPlayerViewUnavailable: () => markAgentPlayerViewUnavailable(),
+          onAgentPlayerViewUnavailable: () => {
+            if (roomClientInstance === client) markAgentPlayerViewUnavailable();
+          },
           onPlayersChanged: (players) => {
-            if (activeLocalSimHost) return;
-            if (roomClientInstance?.allocation) cachedRoomAllocation = roomClientInstance.allocation;
+            if (activeLocalSimHost || roomClientInstance !== client) return;
+            if (client.allocation) cachedRoomAllocation = client.allocation;
             if (Array.isArray(players)) {
               cachedRoomPlayers = players;
               playersChangedListener?.(players);
             }
           },
           onSnapshot: (snapshot) => {
-            if (activeLocalSimHost) return;
+            if (activeLocalSimHost || roomClientInstance !== client) return;
+            const gate = connectionGate.applySnapshot(clientEpoch, snapshot);
+            if (!gate.accepted) return;
             try {
               latestRawSnapshot = snapshot;
-              if (roomClientInstance?.allocation) {
-                cachedRoomAllocation = roomClientInstance.allocation;
+              if (client.allocation) {
+                cachedRoomAllocation = client.allocation;
               }
               if (cachedRoomAllocation) actionReconciler.observe(cachedRoomAllocation, snapshot);
               processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
-              const players = readSafeRoomPlayers(roomClientInstance, snapshot);
+              const players = readSafeRoomPlayers(client, snapshot);
               const nextState = extractSnapshotState(snapshot);
               if (nextState && snapshotListener) {
                 lastDeliveredSnapshotKey = getSnapshotKey(snapshot, players);
@@ -361,11 +352,13 @@ export async function matchRandseedRoom(
             }
           },
         });
+        roomClientInstance = client;
       }
 
+      const activeClient = roomClientInstance;
       const previewTimeoutMs = isPreviewSandboxAllowed() ? 2200 : 0;
 
-      const connectPromise = roomClientInstance.connect();
+      const connectPromise = activeClient.connect();
       const snapshot =
         previewTimeoutMs > 0
           ? await new Promise<RoomSnapshot>((resolve, reject) => {
@@ -387,13 +380,19 @@ export async function matchRandseedRoom(
           : await connectPromise;
 
       if (activeLocalSimHost) return activateLocalSimFallback();
+      if (roomClientInstance !== activeClient || clientEpoch !== connectionGate.getEpoch()) {
+        return null;
+      }
 
+      connectionGate.applyStatus(clientEpoch, activeClient.status === "closed" ? "closed" : "connected");
+      const gate = connectionGate.applySnapshot(clientEpoch, snapshot);
+      if (!gate.accepted) return null;
       latestRawSnapshot = snapshot;
-      cachedRoomAllocation = roomClientInstance.allocation;
+      cachedRoomAllocation = activeClient.allocation;
       if (cachedRoomAllocation) actionReconciler.observe(cachedRoomAllocation, snapshot);
       processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
-      notifyRoomStatusChange("connected", null);
-      const players = readSafeRoomPlayers(roomClientInstance, snapshot);
+      notifyRoomStatusChange(activeClient.status === "closed" ? "closed" : "connected", null);
+      const players = readSafeRoomPlayers(activeClient, snapshot);
       const snapKey = getSnapshotKey(snapshot, players);
       if (snapKey !== lastDeliveredSnapshotKey) {
         const nextState = extractSnapshotState(snapshot);
