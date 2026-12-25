@@ -71,7 +71,14 @@ export function buildRoomSnapshotSignature(params: {
         .map(([k, v]) => `${k}=${v}`)
         .join(',')
     : '';
-  return `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${Number(roomState.viewRev || 0)}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${isMatchTransitioning ? '1' : '0'}:${walletStatus}:${serverBalance}:${serverDailyClaimDay ?? ''}:${placeBetsGuardSig}:${joinSeatGuardSig}:${rosterSig}:${disconnectedSig}`;
+  const fbArr = Array.isArray(roomState._privateState?.recentPurchaseFeedback)
+    ? (roomState._privateState.recentPurchaseFeedback as Array<Record<string, unknown>>)
+    : [];
+  const latestFb = fbArr[0];
+  const fbSig = latestFb
+    ? `${fbArr.length}:${String(latestFb.requestId ?? '')}:${String(latestFb.status ?? '')}`
+    : '0';
+  return `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${Number(roomState.viewRev || 0)}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${isMatchTransitioning ? '1' : '0'}:${walletStatus}:${serverBalance}:${serverDailyClaimDay ?? ''}:${fbSig}:${placeBetsGuardSig}:${joinSeatGuardSig}:${rosterSig}:${disconnectedSig}`;
 }
 
 export function createWalletSyncCoordinator(

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useGameStore, isPrivateSessionRegularTable } from '@/store/gameStore';
+import { getLocalCalendarDayKey } from '@/store/game/walletActions';
 import {
   useUIStore, selectAutoDeal, selectShowRules, selectIsMuted, selectShakeSeats,
   selectIsTablePlayersOpen, selectConfirmAction, selectPersonaComboOffset,
@@ -33,7 +34,7 @@ export function RegularTableView({
   const {
     tables, activeTableId, currentUser, disconnectedPlayerIds, leaveTable, joinTable,
     buyInTableChips, depositLiquidity, withdrawLiquidity, closeTable, startGame,
-    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, isHostedWallet, walletStatus,
+    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, walletStatus,
     roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
@@ -112,8 +113,8 @@ export function RegularTableView({
       if (isPrivateSession) {
         setBuyInModalState({ mode: 'topup' });
       } else {
-        const todayKey = new Date().toISOString().slice(0, 10);
-        const canClaimDaily = !isHostedWallet && !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
+        const todayKey = getLocalCalendarDayKey();
+        const canClaimDaily = !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
         if (canClaimDaily) {
           setConfirmAction({
             title: 'Daily Free +1,000 Coins',
@@ -126,9 +127,8 @@ export function RegularTableView({
         } else {
           setConfirmAction({
             title: 'Insufficient Coins',
-            message: isHostedWallet
-              ? 'You need Coins in your wallet to start a hand.'
-              : "Your balance is 0 and today's free 1,000 Coins have already been claimed.",
+            message:
+              "Your balance is 0 and today's free 1,000 Coins have already been claimed. Use the Coins menu to purchase more Coins.",
             confirmText: 'OK',
             onConfirm: () => {},
           });

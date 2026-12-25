@@ -313,6 +313,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       ownedTableCodes,
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
+      recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
     };
   }
 

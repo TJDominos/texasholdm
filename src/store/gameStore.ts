@@ -6,6 +6,7 @@ import { computeRuntimeGameStats } from './game/onlinePlayers';
 import { createRoomSyncController, type RoomSyncController } from './game/roomSync';
 import { createInitialBootstrapTable1 } from './game/snapshotMapper';
 import { createTableActions } from './game/tableActions';
+import { createWalletActions } from './game/walletActions';
 import {
   DEFAULT_GAME_COINS,
   isPrivateSessionRegularTable,
@@ -23,6 +24,7 @@ import {
   type PlayerSeat,
   type PlayingCard,
   type PrivateSessionSettlement,
+  type PurchaseFeedbackEntry,
   type SeatResult,
   type SideBets,
   type Table,
@@ -51,6 +53,7 @@ export {
   type PlayerSeat,
   type PlayingCard,
   type PrivateSessionSettlement,
+  type PurchaseFeedbackEntry,
   type SeatResult,
   type SideBets,
   type Table,
@@ -78,6 +81,7 @@ export const useGameStore = create<GameStore>((set, get) => {
   const roomSync = createRoomSyncController(set, get);
   activeRoomSyncController = roomSync;
   const tableActions = createTableActions(set, get);
+  const walletActions = createWalletActions(set, get);
 
   const hosted = isRandseedPlatformHosted();
   const lastCachedAccount = hosted ? null : getLastClientPersistedAccount();
@@ -105,6 +109,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     disconnectedPlayerIds: [],
     unlockedTableIds: {},
     recentPrivateSettlements: [],
+    recentPurchaseFeedback: [],
     lastDailyClaimDay: null,
     roomStatus: getRandseedRoomStatus(),
     roomError: getRandseedRoomError(),
@@ -129,6 +134,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     syncStateFromServer: roomSync.syncStateFromServer,
 
     ...tableActions,
+    ...walletActions,
   };
 });
 

@@ -14,6 +14,7 @@ import type {
   RoomSnapshot,
 } from "@randseed/game-sdk";
 import {
+  buildLocalSimPurchaseCommand,
   generateRandomHex,
   readPersistedDailyClaimDay,
   readPersistedSimArchive,
@@ -388,6 +389,24 @@ class LocalSimRoomHost {
       const expectedTick = this.tick;
       this.tick += 1;
       const roster = Array.isArray(this.state.players) ? this.state.players : [SIM_PLAYER_ID];
+
+      // In local offline preview only, simulate platform POSTED -> purchase.fulfilled command.
+      if (action.action === "buy_coins") {
+        const built = buildLocalSimPurchaseCommand(SIM_PLAYER_ID, action);
+        if (!built.ok) return built;
+        const fulfillTick = await royalBlackjackGameServer.tick(
+          { tick: this.tick, elapsedSeconds: this.getElapsedSeconds(), inputs: [], commands: [built.command] },
+          this.state,
+          roster
+        );
+        this.state = fulfillTick.state;
+        this.playerViews = fulfillTick.playerViews as Record<string, Record<string, unknown>> | undefined;
+        this.broadcasts = fulfillTick.broadcasts || [];
+        this.persistWalletAndArchive();
+        this.emitSnapshot();
+        return { ok: true };
+      }
+
       const tickRes = await royalBlackjackGameServer.tick(
         {
           tick: this.tick,

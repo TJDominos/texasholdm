@@ -32,6 +32,7 @@ import {
   DEFAULT_GAME_COINS,
   type GameStore,
   type PrivateSessionSettlement,
+  type PurchaseFeedbackEntry,
   type User,
 } from './types';
 import {
@@ -259,6 +260,12 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       ? (roomState._privateState.recentPrivateSettlements as PrivateSessionSettlement[])
       : get().recentPrivateSettlements;
 
+    const recentPurchaseFeedback: PurchaseFeedbackEntry[] = Array.isArray(
+      roomState._privateState?.recentPurchaseFeedback
+    )
+      ? (roomState._privateState.recentPurchaseFeedback as PurchaseFeedbackEntry[])
+      : get().recentPurchaseFeedback;
+
     latestOnlineRoomState = roomState;
     set({
       currentUser: syncedUser,
@@ -269,6 +276,7 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       disconnectedPlayerIds,
       unlockedTableIds: nextUnlocked,
       recentPrivateSettlements,
+      recentPurchaseFeedback,
       lastDailyClaimDay: serverDailyClaimDay,
       activeTableId: nextActiveId,
       roomStatus: 'connected',

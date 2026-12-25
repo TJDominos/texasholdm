@@ -140,6 +140,7 @@ export interface TickContext<TInput = unknown, TCommand = unknown> {
   inputs: Array<TickInput<TInput>>;
   commands?: Array<GameCommand<TCommand>>;
   elapsedSeconds: number;
+  serverTimeMs?: number;
 }
 
 export interface InitResult<TState = unknown> {

@@ -1,5 +1,6 @@
 import { ChaCha20Rng } from "../serverSdk/core";
 import { gameRules } from "../../config/gameRules";
+import { isAuthoritativeEpochMs, normalizeClaimDayKey } from "../platform/coinPackCatalog";
 import { resolveStateRootSeed, shuffleShoeWithVrfRng } from "./deckAndVrf";
 import { prepareNextBettingPhaseIfSettled } from "./holdemHelpers";
 import {
@@ -179,12 +180,11 @@ export function applyEconomyTargetAction(
   }
 
   if (data.action === "claim_refill") {
-    if (state.walletLedger || typeof receivedAtMs !== "number" || !Number.isSafeInteger(receivedAtMs) ||
-        receivedAtMs <= 0 || receivedAtMs >= Date.UTC(10000, 0, 1)) {
+    if (!isAuthoritativeEpochMs(receivedAtMs)) {
       return { status: "rejected", code: "DAILY_CLAIM_TIME_UNAVAILABLE" };
     }
     if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
-    const dayKey = new Date(receivedAtMs).toISOString().slice(0, 10);
+    const dayKey = normalizeClaimDayKey(data.claimDay, receivedAtMs);
 
     if ((state.lastDailyClaimDayByPlayer[playerId] || "") >= dayKey) {
       return { status: "rejected", code: "DAILY_ALREADY_CLAIMED" };
@@ -196,6 +196,12 @@ export function applyEconomyTargetAction(
     state.lastDailyClaimDayByPlayer[playerId] = dayKey;
     state.totalTokensIssued = (state.totalTokensIssued || 0) + DAILY_FREE_COINS;
     state.totalRefillsCount = (state.totalRefillsCount || 0) + 1;
+    broadcasts.push({
+      type: "player:coins_refilled",
+      playerId,
+      amount: DAILY_FREE_COINS,
+      claimDay: dayKey,
+    });
     return { status: "applied" };
   }
 

@@ -37,6 +37,9 @@ export function roomActionScope(
   const name = String(payload.action);
   const { gameId, environment, versionId } = allocation.scope;
   const identity = [gameId, environment, allocation.playerId];
+  if (name === "buy_coins") {
+    return JSON.stringify([...identity, "account", name, typeof payload.requestId === "string" ? payload.requestId : ""]);
+  }
   if (ACCOUNT_ACTIONS.has(name)) return JSON.stringify([...identity, "account", name]);
   const step = TURN_ACTION_SET.has(name) ? "turn" : name;
   return JSON.stringify([...identity, versionId, allocation.roomId, snapshot.matchId, payload.tableId || "table_1", step]);

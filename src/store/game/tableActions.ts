@@ -250,14 +250,6 @@ export function createTableActions(set: SetFn, get: GetFn) {
       return promise;
     },
 
-    buyInTableChips: async (tableId: string, amount: number): Promise<ActionOutcome> => {
-      const safeAmt = Math.round(Number(amount) || 0);
-      if (safeAmt <= 0) return { ok: false, code: 'INVALID_AMOUNT', error: 'Buy-in amount must be greater than 0.' };
-      const res = await dispatchConfirmedOnlineAction({ action: 'table_buy_in', tableId, amount: safeAmt });
-      if (res.ok) recordHumanBlackjackAction({ action: 'table_buy_in', tableId, amount: safeAmt });
-      return res;
-    },
-
     observeTable: (tableId: string) => {
       if (!get().currentUser) return;
       set({ activeTableId: tableId });
@@ -305,50 +297,6 @@ export function createTableActions(set: SetFn, get: GetFn) {
       })().finally(() => inFlightTableStepPromises.delete(leaveKey));
 
       inFlightTableStepPromises.set(leaveKey, promise);
-      return promise;
-    },
-
-    unlockTableBalance: async (tableId: string) =>
-      dispatchConfirmedOnlineAction({ action: 'unlock_table_balance', tableId }),
-
-    refillGameCoins: async (tableId?: string): Promise<ActionOutcome> => {
-      const { walletStatus, isHostedWallet, activeTableId, tables } = get();
-      if (walletStatus !== 'ready') {
-        return {
-          ok: false,
-          code: walletStatus === 'in_use' ? 'WALLET_IN_USE' : 'WALLET_LOADING',
-          error:
-            walletStatus === 'in_use'
-              ? 'Your Coins are reserved for play in another room.'
-              : 'Wait for your wallet to finish loading before claiming Coins.',
-        };
-      }
-      if (isHostedWallet) {
-        return {
-          ok: false,
-          code: 'DAILY_CLAIM_TIME_UNAVAILABLE',
-          error: 'Daily Coins are unavailable in this room.',
-        };
-      }
-      const claimKey = 'account:claim_refill';
-      const existing = inFlightTableStepPromises.get(claimKey);
-      if (existing) return existing;
-      const targetTableId = tableId || activeTableId || Object.keys(tables)[0];
-      const promise = dispatchConfirmedOnlineAction({
-        action: 'claim_refill',
-        ...(targetTableId ? { tableId: targetTableId } : {}),
-      })
-        .then((res) => {
-          if (!res.ok && res.code === 'DAILY_ALREADY_CLAIMED') {
-            return {
-              ...res,
-              error: "Today's free 1,000 Coins have already been claimed. Come back tomorrow!",
-            };
-          }
-          return res;
-        })
-        .finally(() => inFlightTableStepPromises.delete(claimKey));
-      inFlightTableStepPromises.set(claimKey, promise);
       return promise;
     },
 

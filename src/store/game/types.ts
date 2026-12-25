@@ -1,5 +1,8 @@
 import type { RoomConnectionStatus } from '../../lib/randseedRuntime';
 import type { HoldemActionTag, HoldemTableState } from '../../backend/texasHoldemEngine';
+import type { PurchaseFeedbackEntry } from '../../backend/room/types';
+
+export type { PurchaseFeedbackEntry };
 
 export const DEFAULT_GAME_COINS = 1000;
 
@@ -307,6 +310,7 @@ export interface GameStore {
   disconnectedPlayerIds: string[];
   unlockedTableIds: Record<string, boolean>;
   recentPrivateSettlements: PrivateSessionSettlement[];
+  recentPurchaseFeedback: PurchaseFeedbackEntry[];
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   hasReceivedRoomSnapshot: boolean;
@@ -351,6 +355,7 @@ export interface GameStore {
   leaveTable: (tableId: string, seatIndex?: number | number[], isTimeout?: boolean) => Promise<ActionOutcome>;
   unlockTableBalance: (tableId: string) => Promise<ActionOutcome>;
   refillGameCoins: (tableId?: string) => Promise<ActionOutcome>;
+  buyGameCoins: (itemId: string, requestId?: string) => Promise<ActionOutcome>;
   tipPlayer: (
     tableId: string,
     toPlayerId: string,

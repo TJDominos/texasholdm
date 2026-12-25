@@ -1,4 +1,5 @@
 import type { ArchiveHistoryEntry } from "@randseed/game-sdk";
+import { getCoinPackByItemId, isValidPurchaseRequestId } from "@/backend/platform/coinPackCatalog";
 import { isRandseedPlatformHosted } from "./randseed/env";
 
 const SIM_WALLET_STORAGE_KEY = "rs_preview_sim_wallet_v1";
@@ -101,4 +102,33 @@ export function writePersistedDailyClaimDay(dayKey: string): void {
   } catch {
     // Ignore storage write errors
   }
+}
+
+export function buildLocalSimPurchaseCommand(
+  playerId: string,
+  action: Record<string, unknown>
+):
+  | { ok: true; command: { type: string; data: Record<string, unknown> } }
+  | { ok: false; code: string; error: string } {
+  const reqId = typeof action.requestId === "string" ? action.requestId.trim() : "";
+  const pack = getCoinPackByItemId(action.itemId);
+  if (!isValidPurchaseRequestId(reqId)) {
+    return { ok: false, code: "INVALID_REQUEST_ID", error: "Invalid purchase request ID." };
+  }
+  if (!pack) {
+    return { ok: false, code: "INVALID_ITEM_ID", error: "Selected coin pack is invalid." };
+  }
+  return {
+    ok: true,
+    command: {
+      type: "purchase.fulfilled",
+      data: {
+        requestId: reqId,
+        eventId: `sim_evt_${reqId}`,
+        playerId,
+        itemId: pack.itemId,
+        transactionId: `sim_tx_${reqId.slice(0, 8)}`,
+      },
+    },
+  };
 }

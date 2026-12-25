@@ -39,7 +39,14 @@ export function getRoomSnapshotKey(
   const walletCoins =
     typeof privateState?.walletCoins === "number" ? String(privateState.walletCoins) : "";
   const outcomesLen = readPrivateActionOutcomes(stateRec, allocPlayerId).length;
-  return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${walletStatus}:${walletCoins}:${outcomesLen}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
+  const feedbackArr = Array.isArray(privateState?.recentPurchaseFeedback)
+    ? (privateState.recentPurchaseFeedback as Array<Record<string, unknown>>)
+    : [];
+  const latestFb = feedbackArr[0];
+  const fbSig = latestFb
+    ? `${feedbackArr.length}:${String(latestFb.requestId ?? "")}:${String(latestFb.status ?? "")}`
+    : "0";
+  return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${walletStatus}:${walletCoins}:${outcomesLen}:${fbSig}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
 }
 
 export function extractRoomSnapshotState(snapshot: RoomSnapshot): Record<string, unknown> | null {

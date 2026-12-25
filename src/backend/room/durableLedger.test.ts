@@ -237,7 +237,7 @@ test("only one concurrent room can reserve the same player's Coins", async () =>
   assert.equal((rejected.playerViews[alice] as Record<string, any>).self.privateState.walletStatus, "in_use");
 });
 
-test("hosted profile and reward inputs cannot restore or mint Coins", async () => {
+test("hosted profile and invalid reward inputs cannot restore or mint Coins", async () => {
   const data = new WalletData();
   const server = createHostedRoomServer(data);
   const state = await createFundedRoom(server, "client-wallet-inputs");
@@ -249,14 +249,14 @@ test("hosted profile and reward inputs cannot restore or mint Coins", async () =
     tick: 2, elapsedSeconds: 1,
     inputs: [
       playerInput(state, alice, "profile", oldProfile),
-      { ...playerInput(state, alice, "daily", { action: "claim_refill" }), timestamp: Date.UTC(2026, 11, 19) },
+      playerInput(state, alice, "daily", { action: "claim_refill" }),
       playerInput(state, alice, "purchase", { action: "buy_coins", usdAmount: 1 }),
     ],
   }, state, state.players);
   assert.deepEqual(tick.actionResults, [
     { actionId: "profile", status: "applied" },
     { actionId: "daily", status: "rejected", code: "DAILY_CLAIM_TIME_UNAVAILABLE" },
-    { actionId: "purchase", status: "rejected", code: "PURCHASE_UNAVAILABLE" },
+    { actionId: "purchase", status: "rejected", code: "INVALID_REQUEST_ID" },
   ]);
   assert.equal(tick.state.walletCoins[alice], 1000);
   assert.equal(tick.state.lastDailyClaimDayByPlayer[alice], undefined);

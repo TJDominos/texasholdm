@@ -1,12 +1,20 @@
 import {
   PlatformClient,
   PlatformDataError,
+  type GameCommand,
   type GameDataPutMutation,
   type GameDataRecord,
   type GameDataWriteRequest,
   type GameServer,
   type TickResult,
 } from "@randseed/server-sdk";
+import { isPurchaseFulfillmentCommand } from "../platform/coinPackCatalog";
+import { extractFulfillmentPayload } from "../platform/coinPurchaseFulfillment";
+import {
+  bestEffortSendPurchaseFeedback,
+  executeAuthoritativeCoinPurchase,
+  type PurchasePlatformClient,
+} from "../platform/coinPurchaseService";
 import { validateGuardedActionPrecondition } from "./actionGuard";
 import {
   COMMITS,
@@ -45,22 +53,27 @@ import { walletBlockReason } from "./walletAndPrivate";
 type Data = Pick<PlatformClient["data"], "registerSchema" | "get" | "mutate">;
 type PlayerInput = Step["inputs"][number];
 type WalletLoadInput = PlayerInput & { actionId: string };
+type CoinPurchaseInput = PlayerInput & { actionId: string };
 type Commit = { operationId: string };
 type CommitRecord = GameDataRecord<Commit> | null;
 
-const platform = new PlatformClient({
-  fetch: (input, init) => {
-    const timeout = AbortSignal.timeout(2500);
+function createTimeoutFetch(timeoutMs: number): typeof fetch {
+  return (input, init) => {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal =
       init?.signal && typeof AbortSignal.any === "function"
         ? AbortSignal.any([init.signal, timeout])
         : timeout;
     return globalThis.fetch(input, { ...init, signal });
-  },
-});
+  };
+}
+
+const platform = new PlatformClient({ fetch: createTimeoutFetch(2500) });
+const paymentsPlatform = new PlatformClient({ fetch: createTimeoutFetch(15_000) });
 
 export function createHostedRoomServer(
   data: Data = platform.data,
+  payments: PurchasePlatformClient = paymentsPlatform,
 ): GameServer<State, BlackjackPlayerInput, BlackjackHostCommand> {
   let schemas: Promise<unknown> | undefined;
   function registerSchemas() {
@@ -230,6 +243,135 @@ export function createHostedRoomServer(
     return projectTransition({ ...result, state, actionResults }, players);
   }
 
+  async function completeCoinPurchases(
+    result: TickResult<State>,
+    previous: State,
+    requests: readonly CoinPurchaseInput[],
+    players?: readonly string[],
+  ): Promise<TickResult<State>> {
+    if (!requests.length) return result;
+    const idle = result.state.viewRev === previous.viewRev;
+    const state = idle ? structuredClone(result.state) : result.state;
+    if (idle) state.viewRev = (state.viewRev ?? 0) + 1;
+    const roster = players ?? state.players;
+    const actionResults = [...(result.actionResults ?? [])];
+
+    for (const { playerId, actionId, data: inputData } of requests) {
+      const existing = state.recentClientActionOutcomes?.[playerId]?.find(
+        (item) => item.reqId === actionId,
+      );
+      if (existing) {
+        actionResults.push({
+          actionId,
+          status: existing.status,
+          ...(existing.code ? { code: existing.code } : {}),
+        });
+        continue;
+      }
+      if (!isPlayer(playerId) || !roster.includes(playerId)) {
+        actionResults.push(recordRoomActionOutcome(state, playerId, actionId, {
+          status: "rejected",
+          code: "PLAYER_NOT_IN_ROOM",
+        }));
+        continue;
+      }
+      const walletBlock = walletBlockReason(state, playerId);
+      if (walletBlock) {
+        actionResults.push(recordRoomActionOutcome(state, playerId, actionId, {
+          status: "rejected",
+          code: walletBlock,
+        }));
+        continue;
+      }
+      const guard = validateGuardedActionPrecondition(state, playerId, inputData);
+      if (guard.ok === false) {
+        actionResults.push(recordRoomActionOutcome(state, playerId, actionId, {
+          status: "rejected",
+          code: guard.code,
+        }));
+        continue;
+      }
+      const rawPurchase = inputData as { itemId?: unknown; requestId?: unknown };
+      const outcome = await executeAuthoritativeCoinPurchase({
+        state,
+        playerId,
+        itemId: rawPurchase.itemId,
+        requestId: rawPurchase.requestId,
+        platform: payments,
+      });
+      actionResults.push(recordRoomActionOutcome(state, playerId, actionId, outcome));
+    }
+
+    return projectTransition({ ...result, state, actionResults }, players);
+  }
+
+  async function preloadFulfillmentWallets(
+    previous: State,
+    commands: readonly GameCommand<BlackjackHostCommand>[],
+  ): Promise<{ baseState: State; runnable: GameCommand<BlackjackHostCommand>[]; deferred: GameCommand<BlackjackHostCommand>[] }> {
+    const ledger = checkpoint(previous);
+    const runnable: GameCommand<BlackjackHostCommand>[] = [];
+    const deferred: GameCommand<BlackjackHostCommand>[] = [];
+    let baseState = previous;
+    let readyToRead: Promise<void> | undefined;
+
+    for (const cmd of commands) {
+      if (!isPurchaseFulfillmentCommand(cmd.type, cmd.data)) {
+        runnable.push(cmd);
+        continue;
+      }
+      const parsed = extractFulfillmentPayload(cmd.data ?? cmd);
+      const pending = parsed ? baseState.pendingPurchases?.[parsed.requestId] : undefined;
+      const targetPlayerId = parsed?.playerId || pending?.playerId || "";
+      if (!parsed || !isPlayer(targetPlayerId) || baseState.fulfilledPurchaseRequestIds?.[parsed.requestId]) {
+        runnable.push(cmd);
+        continue;
+      }
+      if (Object.hasOwn(checkpoint(baseState).accounts, targetPlayerId)) {
+        const block = walletBlockReason(baseState, targetPlayerId);
+        if (block === "WALLET_IN_USE") deferred.push(cmd);
+        else runnable.push(cmd);
+        continue;
+      }
+      try {
+        await (readyToRead ??= (async () => {
+          await registerSchemas();
+          if (ledger.revision === 0 && await readCommit(digest(baseState.matchId))) {
+            throw new WalletFailure("WALLET_CHECKPOINT_REQUIRED");
+          }
+        })());
+        const account = await readWallet(targetPlayerId);
+        if (account.standing?.reservedByMatch && account.standing.reservedByMatch !== baseState.matchId) {
+          deferred.push(cmd);
+          continue;
+        }
+        if (baseState === previous) baseState = structuredClone(previous);
+        applyAccount(baseState, targetPlayerId, account);
+        runnable.push(cmd);
+      } catch (error) {
+        console.warn("[Royal Hold'em fulfillment wallet load]", walletCode(error));
+        deferred.push(cmd);
+      }
+    }
+    return { baseState, runnable, deferred };
+  }
+
+  async function relayFulfilledPurchaseFeedback(result: TickResult<State>): Promise<void> {
+    for (const item of result.broadcasts ?? []) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (rec.type !== "player:coins_purchased") continue;
+      const pid = typeof rec.playerId === "string" ? rec.playerId : "";
+      const reqId = typeof rec.requestId === "string" ? rec.requestId : "";
+      const feedback = result.state.recentPurchaseFeedback?.[pid]?.find(
+        (entry) => entry.requestId === reqId && entry.status === "FULFILLED",
+      );
+      if (pid && feedback) {
+        await bestEffortSendPurchaseFeedback(payments, pid, feedback);
+      }
+    }
+  }
+
   return {
     ...royalBlackjackGameServer,
     durability: "strict",
@@ -251,23 +393,35 @@ export function createHostedRoomServer(
     }),
 
     tick: (step, previous, players) => walletCallback(async () => {
-      const ledger = checkpoint(previous);
       const inputs: PlayerInput[] = [];
       const walletLoads: WalletLoadInput[] = [];
+      const coinPurchases: CoinPurchaseInput[] = [];
       for (const input of step.inputs) {
-        if (input.data?.action !== "load_wallet") inputs.push(input);
-        else if (input.actionId) walletLoads.push({ ...input, actionId: input.actionId });
+        if (input.data?.action === "load_wallet") {
+          if (input.actionId) walletLoads.push({ ...input, actionId: input.actionId });
+        } else if (input.data?.action === "buy_coins") {
+          if (input.actionId) coinPurchases.push({ ...input, actionId: input.actionId });
+        } else {
+          inputs.push(input);
+        }
       }
-      const commands = [...(ledger.commands ?? []), ...(step.commands ?? [])];
-      const result = await royalBlackjackGameServer.tick({ ...step, inputs, commands }, previous, players);
-      if (result.state.viewRev === previous.viewRev) {
-        return completeWalletLoads(result, previous, walletLoads, players);
+      const allCommands = [...(checkpoint(previous).commands ?? []), ...(step.commands ?? [])];
+      const { baseState, runnable: commands, deferred } = await preloadFulfillmentWallets(previous, allCommands);
+      const ledger = checkpoint(baseState);
+      const result = await royalBlackjackGameServer.tick({ ...step, inputs, commands }, baseState, players);
+      if (result.state.viewRev === baseState.viewRev) {
+        const afterLoads = await completeWalletLoads(result, baseState, walletLoads, players);
+        return completeCoinPurchases(afterLoads, baseState, coinPurchases, players);
       }
-      result.state.walletLedger = { revision: ledger.revision, accounts: { ...ledger.accounts } };
+      result.state.walletLedger = {
+        revision: ledger.revision,
+        accounts: { ...ledger.accounts },
+        ...(deferred.length ? { commands: deferred } : {}),
+      };
       verifyClosure(result.state);
       let mutations: WalletMutation[];
       try {
-        mutations = planMutations(previous, result.state);
+        mutations = planMutations(baseState, result.state);
       } catch (error) {
         const code = walletCode(error);
         if (step.inputs.length && ["WALLET_BATCH_TOO_LARGE", "WALLET_IN_USE"].includes(code)) {
@@ -277,29 +431,44 @@ export function createHostedRoomServer(
       }
 
       try {
-        await commitTransition(previous, result.state, ["tick", step.tick, step.inputs, commands], mutations);
+        await commitTransition(baseState, result.state, ["tick", step.tick, step.inputs, commands], mutations);
       } catch (error) {
         if (!(error instanceof PlatformDataError) || error.code !== "DATA_REVISION_CONFLICT") throw error;
-        const refreshed = structuredClone(previous);
+        const refreshed = structuredClone(baseState);
         let refreshedWallets = 0;
         for (const mutation of mutations) {
           const { id, expectedRevision } = mutation;
           const account = await readWallet(id, expectedRevision);
           if (account.revision === expectedRevision) continue;
-          if (checkpoint(previous).accounts[id]?.standing?.reservedByMatch === previous.matchId ||
-              account.standing?.reservedByMatch === previous.matchId) {
+          if (checkpoint(baseState).accounts[id]?.standing?.reservedByMatch === baseState.matchId ||
+              account.standing?.reservedByMatch === baseState.matchId) {
             throw new WalletFailure("WALLET_CHECKPOINT_MISMATCH");
           }
           applyAccount(refreshed, id, account);
           refreshedWallets += 1;
         }
         if (!refreshedWallets) throw error;
+        const retryFulfillments = [
+          ...commands.filter((cmd) => isPurchaseFulfillmentCommand(cmd.type, cmd.data)),
+          ...deferred,
+        ];
+        if (retryFulfillments.length) {
+          checkpoint(refreshed).commands = retryFulfillments;
+        }
         return rejectTick(refreshed, step, "WALLET_CHANGED", players);
       }
 
-      // Reads affect the next checkpoint, so replay always plans this tick's
-      // financial mutations from the same starting accounts.
-      if (walletLoads.length) return completeWalletLoads(result, previous, walletLoads, players);
+      await relayFulfilledPurchaseFeedback(result);
+
+      // Reads and external purchase intents run after financial mutations commit.
+      let finalResult = result;
+      if (walletLoads.length) {
+        finalResult = await completeWalletLoads(finalResult, baseState, walletLoads, players);
+      }
+      if (coinPurchases.length) {
+        finalResult = await completeCoinPurchases(finalResult, baseState, coinPurchases, players);
+      }
+      if (finalResult !== result) return finalResult;
       return mutations.length ? projectTransition(result, players) : result;
     }),
   };

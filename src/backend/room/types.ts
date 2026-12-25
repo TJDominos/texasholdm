@@ -60,9 +60,9 @@ export type BlackjackPlayerInput = (
   | { action: "double_down"; tableId?: string; seatIndex: number }
   | { action: "split"; tableId?: string; seatIndex: number }
   | { action: "buy_insurance"; tableId?: string; seatIndex: number }
-  | { action: "claim_refill"; tableId?: string }
+  | { action: "claim_refill"; tableId?: string; claimDay?: string }
   | { action: "tip_player"; tableId?: string; toPlayerId: string; seatIndex?: number; amount: number }
-  | { action: "buy_coins"; usdAmount: number }
+  | { action: "buy_coins"; itemId?: string; requestId?: string; usdAmount?: number }
   | { action: "ready_next"; tableId?: string }
   | { action: "load_wallet" }
   | {
@@ -92,7 +92,52 @@ export type BlackjackPlayerInput = (
 export type BlackjackHostCommand =
   | { action: "force_deal"; tableId?: string }
   | { action: "update_stakes"; tableId?: string; minBet: number; maxBet: number }
-  | { action: "close_table"; tableId?: string };
+  | { action: "close_table"; tableId?: string }
+  | {
+      action?: string;
+      type?: string;
+      tableId?: string;
+      requestId?: string;
+      eventId?: string;
+      playerId?: string;
+      itemId?: string;
+      transactionId?: string;
+      [key: string]: unknown;
+    };
+
+export type PurchaseFeedbackStatus =
+  | "POSTED"
+  | "PROCESSING"
+  | "FULFILLED"
+  | "DECLINED_NO_DEBIT"
+  | "ACCOUNT_ASSOCIATION_CONFLICT"
+  | "TIMED_OUT"
+  | "PAYMENT_RESULT_UNRESOLVED"
+  | "ERROR";
+
+export interface PurchaseFeedbackEntry {
+  requestId: string;
+  itemId: string;
+  packName: string;
+  status: PurchaseFeedbackStatus;
+  coinsAdded?: number;
+  code?: string;
+  transactionId?: string;
+  userMessage: string;
+  retryable: boolean;
+  timestamp: number;
+}
+
+export interface PendingPurchaseRecord {
+  requestId: string;
+  playerId: string;
+  itemId: string;
+  coins: number;
+  amountAtomic: string;
+  status: "POSTED" | "PROCESSING";
+  transactionId?: string;
+  createdAtMs: number;
+}
 
 export interface RoomHandState {
   cards: PlayingCard[];
@@ -332,6 +377,7 @@ export interface RoyalBlackjackRoomState {
   unlockedTablesByPlayer?: Record<string, string[]>;
   visits?: number;
   totalTokensIssued?: number;
+  totalTokensPurchased?: number;
   totalTokensPaidOut?: number;
   totalRefillsCount?: number;
   ownerPlayerIds?: string[];
@@ -340,6 +386,9 @@ export interface RoyalBlackjackRoomState {
     Array<{ reqId: string; status: "applied" | "rejected"; code?: string }>
   >;
   recentPrivateSettlements?: Record<string, PrivateSessionSettlement[]>;
+  recentPurchaseFeedback?: Record<string, PurchaseFeedbackEntry[]>;
+  pendingPurchases?: Record<string, PendingPurchaseRecord>;
+  fulfilledPurchaseRequestIds?: Record<string, true>;
   durableWalletLoadedByPlayer?: Record<string, boolean>;
   lastDailyClaimDayByPlayer?: Record<string, string>;
   lastTipEvent?: TipEventRecord | null;

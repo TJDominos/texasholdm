@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useGameStore } from '@/store/gameStore';
+import { getLocalCalendarDayKey } from '@/store/game/walletActions';
 import {
   useUIStore, selectShowTournamentHistory, selectShowRules, selectIsMuted,
   selectShakeSeats, selectIsTablePlayersOpen, selectConfirmAction, selectPersonaComboOffset,
@@ -35,7 +36,7 @@ export function TournamentTableView({
 }) {
   const {
     tables, activeTableId, currentUser, joinTable, leaveTable, startGame,
-    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, isHostedWallet, walletStatus,
+    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, walletStatus,
     roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
@@ -210,8 +211,8 @@ export function TournamentTableView({
     const ticketPriceCoins = trn?.ticketPrice || 100;
     const lockedAllowance = trn?.startingChips || 5000;
     const canAffordTicket = (currentUser.balance || 0) >= ticketPriceCoins;
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const canClaimDaily = !isHostedWallet && !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
+    const todayKey = getLocalCalendarDayKey();
+    const canClaimDaily = !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
 
     setConfirmAction({
       title: 'Purchase Tournament Ticket',

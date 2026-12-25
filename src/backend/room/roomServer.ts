@@ -19,6 +19,8 @@ import type {
 import { ALL_GUARDED_HUMAN_ACTIONS, normalizeActionResultCode } from "./actionGuard";
 import { buildCompactServerAgentPlayerViewProjection } from "./agentView";
 import { syncPlatformPlayerProfilesIntoState } from "./platformSync";
+import { isAuthoritativeEpochMs, isPurchaseFulfillmentCommand } from "../platform/coinPackCatalog";
+import { applyAuthoritativePurchaseFulfillment } from "../platform/coinPurchaseFulfillment";
 import { projectArchivedRounds } from "../platform/projections";
 import { prepareNextBettingPhaseIfSettled } from "./holdemHelpers";
 import { dealInitialCards } from "./holdemRound";
@@ -78,6 +80,10 @@ function applyHostCommand(
   cmd: GameCommand<BlackjackHostCommand>,
   broadcasts: unknown[],
 ) {
+  if (isPurchaseFulfillmentCommand(cmd.type, cmd.data)) {
+    applyAuthoritativePurchaseFulfillment(state, cmd.data ?? cmd, broadcasts);
+    return;
+  }
   const target = resolveTableTarget(state, cmd.data?.tableId);
   if (cmd.type === "close_table" || cmd.data?.action === "close_table") {
     if (target && isSubTable(target)) target.status = "closed";
@@ -212,6 +218,11 @@ export const royalBlackjackGameServer: GameServer<
 
       const isServerAgent =
         typeof input.actionSchemaId === "string" && input.actionSchemaId.trim().length > 0;
+      const effectiveTimeMs = isAuthoritativeEpochMs(input.timestamp)
+        ? input.timestamp
+        : isAuthoritativeEpochMs(ctx.serverTimeMs)
+        ? ctx.serverTimeMs
+        : undefined;
       const outcome = duplicateOutcome
         ? { status: duplicateOutcome.status, code: duplicateOutcome.code }
         : applyAuthoritativePlayerInput(
@@ -221,7 +232,7 @@ export const royalBlackjackGameServer: GameServer<
             input.data,
             broadcasts,
             isServerAgent,
-            input.timestamp
+            effectiveTimeMs
           );
       if (clientReqId) {
         const receipt = recordRoomActionOutcome(state, input.playerId, clientReqId, outcome);

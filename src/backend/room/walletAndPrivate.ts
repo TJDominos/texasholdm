@@ -230,6 +230,7 @@ export function buildRoomPlayerViews(
       ownedTableCodes: {},
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
+      recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
     };
     const recentOutcomes =
       Array.isArray(basePriv.recentActionOutcomes) && basePriv.recentActionOutcomes.length > 0
@@ -239,6 +240,10 @@ export function buildRoomPlayerViews(
       Array.isArray(basePriv.recentPrivateSettlements) && basePriv.recentPrivateSettlements.length > 0
         ? basePriv.recentPrivateSettlements
         : state.recentPrivateSettlements?.[pid] || [];
+    const recentPurchaseFeedback =
+      Array.isArray(basePriv.recentPurchaseFeedback) && basePriv.recentPurchaseFeedback.length > 0
+        ? basePriv.recentPurchaseFeedback
+        : state.recentPurchaseFeedback?.[pid] || [];
     const walletBlock = walletBlockReason(state, pid);
     const walletStatus = walletBlock === "WALLET_IN_USE" ? "in_use" : walletBlock ? "pending" : "ready";
     views[pid] = {
@@ -251,6 +256,7 @@ export function buildRoomPlayerViews(
           ...(walletBlock ? { walletCoins: null, balance: null } : {}),
           recentActionOutcomes: recentOutcomes,
           recentPrivateSettlements: recentSettlements,
+          recentPurchaseFeedback,
         },
       },
     };
