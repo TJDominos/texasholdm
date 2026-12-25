@@ -16,10 +16,10 @@ import type {
 import {
   buildLocalSimPurchaseCommand,
   generateRandomHex,
-  readPersistedDailyClaimDay,
+  readPersistedDailyClaimAtMs,
   readPersistedSimArchive,
   readPersistedSimWallet,
-  writePersistedDailyClaimDay,
+  writePersistedDailyClaimAtMs,
   writePersistedSimArchive,
   writePersistedSimWallet,
 } from "./localSimStorage";
@@ -138,9 +138,9 @@ class LocalSimRoomHost {
     if (typeof walletVal === "number" && Number.isFinite(walletVal)) {
       writePersistedSimWallet(walletVal);
     }
-    const claimDay = this.state.lastDailyClaimDayByPlayer?.[SIM_PLAYER_ID];
-    if (typeof claimDay === "string" && claimDay) {
-      writePersistedDailyClaimDay(claimDay);
+    const claimAtMs = this.state.lastDailyClaimAtMsByPlayer?.[SIM_PLAYER_ID];
+    if (typeof claimAtMs === "number" && Number.isSafeInteger(claimAtMs) && claimAtMs > 0) {
+      writePersistedDailyClaimAtMs(claimAtMs);
     }
 
     const settledRounds = Array.isArray(this.state.matchSettledRounds)
@@ -240,7 +240,7 @@ class LocalSimRoomHost {
         const nextTick = this.tick + 1;
         const roster = Array.isArray(this.state.players) ? this.state.players : [SIM_PLAYER_ID];
         const tickRes = await royalBlackjackGameServer.tick(
-          { tick: nextTick, elapsedSeconds: this.getElapsedSeconds(), inputs: [] },
+          { tick: nextTick, elapsedSeconds: this.getElapsedSeconds(), serverTimeMs: Date.now(), inputs: [] },
           this.state,
           roster
         );
@@ -328,9 +328,9 @@ class LocalSimRoomHost {
         this.state.balances = { ...(this.state.balances || {}), [SIM_PLAYER_ID]: savedWallet };
         this.state.durableWalletLoadedByPlayer = { ...(this.state.durableWalletLoadedByPlayer || {}), [SIM_PLAYER_ID]: true };
       }
-      const savedDailyClaimDay = readPersistedDailyClaimDay();
-      if (savedDailyClaimDay && this.state) {
-        this.state.lastDailyClaimDayByPlayer = { ...(this.state.lastDailyClaimDayByPlayer || {}), [SIM_PLAYER_ID]: savedDailyClaimDay };
+      const savedDailyClaimAtMs = readPersistedDailyClaimAtMs();
+      if (savedDailyClaimAtMs !== null && this.state) {
+        this.state.lastDailyClaimAtMsByPlayer = { ...(this.state.lastDailyClaimAtMsByPlayer || {}), [SIM_PLAYER_ID]: savedDailyClaimAtMs };
       }
 
       const syncGuard = computeActionGuardFromNormalizedState(this.state, SIM_PLAYER_ID, { action: "sync_profile", name: SIM_PLAYER_NAME });
@@ -338,6 +338,7 @@ class LocalSimRoomHost {
         {
           tick: ++this.tick,
           elapsedSeconds: this.getElapsedSeconds(),
+          serverTimeMs: Date.now(),
           inputs: [{ playerId: SIM_PLAYER_ID, data: { action: "sync_profile", name: SIM_PLAYER_NAME, ...(syncGuard ? { actionGuard: syncGuard } : {}) } }],
         },
         this.state,
@@ -411,7 +412,8 @@ class LocalSimRoomHost {
         {
           tick: this.tick,
           elapsedSeconds: this.getElapsedSeconds(),
-          inputs: [{ playerId: SIM_PLAYER_ID, data: payload as Parameters<typeof royalBlackjackGameServer.tick>[0]["inputs"][number]["data"], actionId, timestamp: Date.now() }],
+          serverTimeMs: Date.now(),
+          inputs: [{ playerId: SIM_PLAYER_ID, data: payload as Parameters<typeof royalBlackjackGameServer.tick>[0]["inputs"][number]["data"], actionId }],
         },
         this.state,
         roster

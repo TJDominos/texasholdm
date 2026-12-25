@@ -16,6 +16,12 @@ import {
   type RoomSnapshot,
 } from '../../lib/randseedRuntime';
 import { invalidateRandseedAgentObservation } from '../../lib/randseedAgentBridge';
+import { readMonotonicNowMs } from '../../lib/dailyClaimCountdown';
+import {
+  computeNextDailyClaimAtMs,
+  isAuthoritativeEpochMs,
+  sanitizeDailyClaimAtMs,
+} from '../../backend/platform/coinPackCatalog';
 import {
   appendMatchSettledRoundsIfNew,
   appendRoundRecordIfNew,
@@ -132,6 +138,32 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       /^\d{4}-\d{2}-\d{2}$/.test(roomState.lastDailyClaimDayByPlayer[resolvedId])
         ? (roomState.lastDailyClaimDayByPlayer[resolvedId] as string)
         : null;
+    const privDailyClaim =
+      roomState._privateState?.dailyClaim && typeof roomState._privateState.dailyClaim === 'object'
+        ? (roomState._privateState.dailyClaim as Record<string, unknown>)
+        : null;
+    const serverTimeMs = isAuthoritativeEpochMs(privDailyClaim?.serverTimeMs)
+      ? privDailyClaim!.serverTimeMs
+      : isAuthoritativeEpochMs(roomState._privateState?.serverTimeMs)
+      ? roomState._privateState.serverTimeMs
+      : isAuthoritativeEpochMs(roomState.lastServerTimeMs)
+      ? roomState.lastServerTimeMs
+      : null;
+    const serverDailyClaimAtMs =
+      sanitizeDailyClaimAtMs(privDailyClaim?.lastClaimAtMs) ??
+      sanitizeDailyClaimAtMs(roomState._privateState?.lastDailyClaimAtMs) ??
+      sanitizeDailyClaimAtMs(roomState.lastDailyClaimAtMsByPlayer?.[resolvedId]);
+    const serverNextDailyClaimAtMs =
+      sanitizeDailyClaimAtMs(privDailyClaim?.nextEligibleAtMs) ??
+      sanitizeDailyClaimAtMs(roomState._privateState?.nextDailyClaimAtMs) ??
+      computeNextDailyClaimAtMs(serverDailyClaimAtMs);
+    const serverDailyClaimResult =
+      (privDailyClaim?.result && typeof privDailyClaim.result === 'object'
+        ? (privDailyClaim.result as GameStore['lastDailyClaimResult'])
+        : roomState._privateState?.dailyClaimResult &&
+          typeof roomState._privateState.dailyClaimResult === 'object'
+        ? (roomState._privateState.dailyClaimResult as GameStore['lastDailyClaimResult'])
+        : null);
 
     const viewRev = Number(roomState.viewRev || 0);
     if (viewRev > 0 && get().roomStatus === 'connected' && current?.id === resolvedId) {
@@ -143,6 +175,9 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
         walletStatus,
         serverBalance,
         serverDailyClaimDay,
+        serverDailyClaimAtMs,
+        serverNextDailyClaimAtMs,
+        serverTimeMs,
         sdkPlayers,
       });
       if (snapSig === lastAppliedRoomSnapshotSig) return;
@@ -278,6 +313,11 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       recentPrivateSettlements,
       recentPurchaseFeedback,
       lastDailyClaimDay: serverDailyClaimDay,
+      dailyClaimServerTimeMs: serverTimeMs,
+      lastDailyClaimAtMs: serverDailyClaimAtMs,
+      nextDailyClaimAtMs: serverNextDailyClaimAtMs,
+      dailyClaimSyncedAtPerfMs: serverTimeMs !== null ? readMonotonicNowMs() : get().dailyClaimSyncedAtPerfMs,
+      lastDailyClaimResult: serverDailyClaimResult,
       activeTableId: nextActiveId,
       roomStatus: 'connected',
       roomError: null,

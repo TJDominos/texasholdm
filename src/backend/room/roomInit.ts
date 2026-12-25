@@ -97,6 +97,8 @@ export async function initializeRoyalBlackjackRoom(
   const walletCoins: Record<string, number> = { ...initialWallets, ...(carryover?.walletCoins || {}) };
   const durableWalletLoadedByPlayer: Record<string, boolean> = {};
   const lastDailyClaimDayByPlayer: Record<string, string> = {};
+  const lastDailyClaimAtMsByPlayer: Record<string, number> = {};
+  const lastDailyClaimOutcomeByPlayer: Record<string, import("./types").DailyClaimOutcomeRecord> = {};
   for (const [pid, val] of Object.entries(walletCoins)) {
     if (typeof val === "number" && val >= 0) durableWalletLoadedByPlayer[pid] = true;
   }
@@ -194,6 +196,8 @@ export async function initializeRoyalBlackjackRoom(
     matchTournamentResults: [],
     durableWalletLoadedByPlayer,
     lastDailyClaimDayByPlayer,
+    lastDailyClaimAtMsByPlayer,
+    lastDailyClaimOutcomeByPlayer,
     customTables: (() => {
       if (!carryover?.customTables) return {};
       const next: Record<string, OnlineSubTableState> = {};

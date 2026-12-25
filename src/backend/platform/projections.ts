@@ -12,6 +12,11 @@ import {
   buildPlayerRoomActionGuards,
   buildPublicTableActionGuards,
 } from '../room/actionGuard';
+import {
+  computeNextDailyClaimAtMs,
+  isAuthoritativeEpochMs,
+  sanitizeDailyClaimAtMs,
+} from './coinPackCatalog';
 import type { StateProjectionEnvelope } from './types';
 
 const MASKED_CARD: PlayingCard = { suit: 'spades', value: 'A', isHidden: true };
@@ -299,6 +304,11 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       }
     }
 
+    const serverTimeMs = isAuthoritativeEpochMs(state.lastServerTimeMs) ? state.lastServerTimeMs : null;
+    const lastDailyClaimAtMs = sanitizeDailyClaimAtMs(state.lastDailyClaimAtMsByPlayer?.[pid]);
+    const nextDailyClaimAtMs = computeNextDailyClaimAtMs(lastDailyClaimAtMs);
+    const dailyClaimResult = state.lastDailyClaimOutcomeByPlayer?.[pid] ?? null;
+
     privateStates[pid] = {
       playerId: pid,
       isGameOwner: ownerSet.has(pid),
@@ -307,6 +317,16 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       tableBalances,
       durableWalletLoaded: state.durableWalletLoadedByPlayer?.[pid] ?? false,
       lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
+      serverTimeMs,
+      lastDailyClaimAtMs,
+      nextDailyClaimAtMs,
+      dailyClaimResult,
+      dailyClaim: {
+        serverTimeMs,
+        lastClaimAtMs: lastDailyClaimAtMs,
+        nextEligibleAtMs: nextDailyClaimAtMs,
+        result: dailyClaimResult,
+      },
       mySeats,
       actionGuardsByTable: buildPlayerRoomActionGuards(state, pid),
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],

@@ -278,7 +278,14 @@ export async function getOrCreateHostedRoom(
       nextGenerationSeq: 0,
       generationToPlayer: new Map(),
     };
-    if (applyPlayerProfileToRoomState(inst, playerId, playerName, playerAvatar)) {
+    if (persistedPlayerDailyClaims[playerId]) {
+      inst.state.lastDailyClaimAtMsByPlayer = {
+        ...(inst.state.lastDailyClaimAtMsByPlayer || {}),
+        [playerId]: persistedPlayerDailyClaims[playerId],
+      };
+    }
+    inst.state.lastServerTimeMs = nowMs;
+    if (applyPlayerProfileToRoomState(inst, playerId, playerName, playerAvatar) || persistedPlayerDailyClaims[playerId] || inst.state.lastServerTimeMs) {
       if (typeof royalBlackjackGameServer.derivePlayerViews === "function") {
         inst.playerViews = royalBlackjackGameServer.derivePlayerViews(
           inst.state,
@@ -329,14 +336,15 @@ export async function getOrCreateHostedRoom(
         }
       }
       if (persistedPlayerDailyClaims[playerId]) {
-        if (!inst.state.lastDailyClaimDayByPlayer) {
-          inst.state.lastDailyClaimDayByPlayer = {};
+        if (!inst.state.lastDailyClaimAtMsByPlayer) {
+          inst.state.lastDailyClaimAtMsByPlayer = {};
         }
-        const existingDay = inst.state.lastDailyClaimDayByPlayer[playerId];
-        if (!existingDay || persistedPlayerDailyClaims[playerId] > existingDay) {
-          inst.state.lastDailyClaimDayByPlayer[playerId] = persistedPlayerDailyClaims[playerId];
+        const existingAt = inst.state.lastDailyClaimAtMsByPlayer[playerId];
+        if (!existingAt || persistedPlayerDailyClaims[playerId] > existingAt) {
+          inst.state.lastDailyClaimAtMsByPlayer[playerId] = persistedPlayerDailyClaims[playerId];
         }
       }
+      inst.state.lastServerTimeMs = Date.now();
       applyPlayerProfileToRoomState(inst, playerId, playerName, playerAvatar);
       inst.state.elapsedSeconds = getElapsedSeconds(inst);
       const nextRoster = Array.from(new Set([...(inst.state.players || []), playerId]));
@@ -430,7 +438,7 @@ export function startBackgroundRoomTickLoop() {
         const nextTick = inst.tick + 1;
         const activeRoster: string[] = Array.isArray(inst.state?.players) ? inst.state.players : [];
         const tickRes = await royalBlackjackGameServer.tick(
-          { tick: nextTick, elapsedSeconds: getElapsedSeconds(inst), inputs: [] },
+          { tick: nextTick, elapsedSeconds: getElapsedSeconds(inst), serverTimeMs: nowMs, inputs: [] },
           inst.state,
           activeRoster
         );

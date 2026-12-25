@@ -76,14 +76,16 @@ export function writePersistedSimArchive(entries: ArchiveHistoryEntry[]): void {
   }
 }
 
-export function readPersistedDailyClaimDay(): string | null {
+export function readPersistedDailyClaimAtMs(): number | null {
   if (typeof window === "undefined" || !window.localStorage || isRandseedPlatformHosted()) {
     return null;
   }
   try {
     const raw = window.localStorage.getItem(SIM_DAILY_CLAIM_STORAGE_KEY);
-    if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
-      return raw.trim();
+    if (!raw) return null;
+    const val = Number(raw);
+    if (Number.isSafeInteger(val) && val > 0) {
+      return val;
     }
   } catch {
     // Ignore storage read errors
@@ -91,13 +93,13 @@ export function readPersistedDailyClaimDay(): string | null {
   return null;
 }
 
-export function writePersistedDailyClaimDay(dayKey: string): void {
+export function writePersistedDailyClaimAtMs(atMs: number): void {
   if (typeof window === "undefined" || !window.localStorage || isRandseedPlatformHosted()) {
     return;
   }
   try {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) {
-      window.localStorage.setItem(SIM_DAILY_CLAIM_STORAGE_KEY, dayKey);
+    if (Number.isSafeInteger(atMs) && atMs > 0) {
+      window.localStorage.setItem(SIM_DAILY_CLAIM_STORAGE_KEY, String(atMs));
     }
   } catch {
     // Ignore storage write errors

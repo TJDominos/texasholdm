@@ -1,6 +1,11 @@
 import { ChaCha20Rng } from "../serverSdk/core";
 import { gameRules } from "../../config/gameRules";
-import { isAuthoritativeEpochMs, normalizeClaimDayKey } from "../platform/coinPackCatalog";
+import {
+  computeNextDailyClaimAtMs,
+  DAILY_CLAIM_COOLDOWN_MS,
+  isAuthoritativeEpochMs,
+  sanitizeDailyClaimAtMs,
+} from "../platform/coinPackCatalog";
 import { resolveStateRootSeed, shuffleShoeWithVrfRng } from "./deckAndVrf";
 import { prepareNextBettingPhaseIfSettled } from "./holdemHelpers";
 import {
@@ -160,7 +165,8 @@ export function applyEconomyTargetAction(
   playerId: string,
   data: BlackjackPlayerInput,
   broadcasts: unknown[],
-  receivedAtMs?: number
+  receivedAtMs?: number,
+  actionReqId?: string
 ): InputApplyOutcome | null {
   if (data.action === "table_buy_in") {
     if (!isSubTable(target) || !isPrivateBankrollRegularTable(target)) {
@@ -180,27 +186,52 @@ export function applyEconomyTargetAction(
   }
 
   if (data.action === "claim_refill") {
+    if (!state.lastDailyClaimAtMsByPlayer) state.lastDailyClaimAtMsByPlayer = {};
+    if (!state.lastDailyClaimOutcomeByPlayer) state.lastDailyClaimOutcomeByPlayer = {};
+    const prevClaimAtMs = sanitizeDailyClaimAtMs(state.lastDailyClaimAtMsByPlayer[playerId]);
+    const prevNextEligibleAtMs = computeNextDailyClaimAtMs(prevClaimAtMs);
+
     if (!isAuthoritativeEpochMs(receivedAtMs)) {
+      state.lastDailyClaimOutcomeByPlayer[playerId] = {
+        ...(actionReqId ? { reqId: actionReqId } : {}),
+        status: "rejected",
+        code: "DAILY_CLAIM_TIME_UNAVAILABLE",
+        nextEligibleAtMs: prevNextEligibleAtMs,
+      };
       return { status: "rejected", code: "DAILY_CLAIM_TIME_UNAVAILABLE" };
     }
-    if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
-    const dayKey = normalizeClaimDayKey(data.claimDay, receivedAtMs);
 
-    if ((state.lastDailyClaimDayByPlayer[playerId] || "") >= dayKey) {
+    if (prevNextEligibleAtMs !== null && receivedAtMs < prevNextEligibleAtMs) {
+      // Rejection never extends or mutates the player's rolling 24h cooldown.
+      state.lastDailyClaimOutcomeByPlayer[playerId] = {
+        ...(actionReqId ? { reqId: actionReqId } : {}),
+        status: "rejected",
+        code: "DAILY_ALREADY_CLAIMED",
+        atMs: receivedAtMs,
+        nextEligibleAtMs: prevNextEligibleAtMs,
+      };
       return { status: "rejected", code: "DAILY_ALREADY_CLAIMED" };
     }
 
     const currentCoins = Math.max(0, Math.floor(state.walletCoins[playerId] ?? state.balances[playerId] ?? 0));
     const nextCoins = Math.min(100_000_000, currentCoins + DAILY_FREE_COINS);
+    const nextEligibleAtMs = receivedAtMs + DAILY_CLAIM_COOLDOWN_MS;
     syncPlayerRegularBalanceAcrossTables(state, playerId, nextCoins);
-    state.lastDailyClaimDayByPlayer[playerId] = dayKey;
+    state.lastDailyClaimAtMsByPlayer[playerId] = receivedAtMs;
+    state.lastDailyClaimOutcomeByPlayer[playerId] = {
+      ...(actionReqId ? { reqId: actionReqId } : {}),
+      status: "applied",
+      atMs: receivedAtMs,
+      nextEligibleAtMs,
+    };
     state.totalTokensIssued = (state.totalTokensIssued || 0) + DAILY_FREE_COINS;
     state.totalRefillsCount = (state.totalRefillsCount || 0) + 1;
     broadcasts.push({
       type: "player:coins_refilled",
       playerId,
       amount: DAILY_FREE_COINS,
-      claimDay: dayKey,
+      claimedAtMs: receivedAtMs,
+      nextEligibleAtMs,
     });
     return { status: "applied" };
   }

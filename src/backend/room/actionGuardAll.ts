@@ -107,6 +107,7 @@ export interface GuardableRoomStateLike extends GuardableTableLike {
   matchSeq?: number;
   walletCoins?: Record<string, number>;
   lastDailyClaimDayByPlayer?: Record<string, string>;
+  lastDailyClaimAtMsByPlayer?: Record<string, number>;
   customTables?: Record<string, GuardableTableLike | undefined>;
 }
 
@@ -248,9 +249,12 @@ export function computeActionGuardFromNormalizedState(
 
   if (actionName === "claim_refill") {
     if (roomState.forceClose === true) return null;
-    const reqDay = sanitizeDay(actionData.claimDay) || "auto";
-    const lastDay = sanitizeDay(roomState.lastDailyClaimDayByPlayer?.[playerId]) || "none";
-    return formatValidToken(`refill:v1:m${matchSeq}:d${reqDay}:l${lastDay}`);
+    const rawLastAt = roomState.lastDailyClaimAtMsByPlayer?.[playerId];
+    const lastAt =
+      typeof rawLastAt === "number" && Number.isSafeInteger(rawLastAt) && rawLastAt > 0
+        ? rawLastAt
+        : 0;
+    return formatValidToken(`refill:v2:m${matchSeq}:at${lastAt}`);
   }
 
   if (actionName === "create_table") {

@@ -109,6 +109,14 @@ export function canFastPathIdleTick(
 
   if (ctx.inputs.length > 0 || (ctx.commands?.length ?? 0) > 0) return false;
   if (typeof prevState.viewRev !== "number" || prevState.viewRev <= 0) return false;
+  if (serverTimeMs !== undefined) {
+    if (
+      typeof prevState.lastServerTimeMs !== "number" ||
+      serverTimeMs - prevState.lastServerTimeMs >= 30_000
+    ) {
+      return false;
+    }
+  }
   if (players !== undefined) {
     if (prevState.players.length !== players.length) return false;
     for (let i = 0; i < players.length; i++) {

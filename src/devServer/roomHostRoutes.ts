@@ -211,7 +211,8 @@ export function registerRoomHostRoutes(app: express.Express) {
         {
           tick: inst.tick,
           elapsedSeconds: getElapsedSeconds(inst),
-          inputs: [{ playerId, data: req.body?.data, timestamp: Date.now(), ...(actionId ? { actionId } : {}) }],
+          serverTimeMs: nowSeenMs,
+          inputs: [{ playerId, data: req.body?.data, ...(actionId ? { actionId } : {}) }],
         },
         inst.state,
         activeRoster

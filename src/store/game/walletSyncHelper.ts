@@ -37,6 +37,9 @@ export function buildRoomSnapshotSignature(params: {
   walletStatus: GameStore['walletStatus'];
   serverBalance: number;
   serverDailyClaimDay: string | null;
+  serverDailyClaimAtMs: number | null;
+  serverNextDailyClaimAtMs: number | null;
+  serverTimeMs: number | null;
   sdkPlayers?: RoomPlayer[];
 }): string {
   const {
@@ -47,6 +50,9 @@ export function buildRoomSnapshotSignature(params: {
     walletStatus,
     serverBalance,
     serverDailyClaimDay,
+    serverDailyClaimAtMs,
+    serverNextDailyClaimAtMs,
+    serverTimeMs,
     sdkPlayers,
   } = params;
   const rosterSig = Array.isArray(sdkPlayers)
@@ -78,7 +84,7 @@ export function buildRoomSnapshotSignature(params: {
   const fbSig = latestFb
     ? `${fbArr.length}:${String(latestFb.requestId ?? '')}:${String(latestFb.status ?? '')}`
     : '0';
-  return `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${Number(roomState.viewRev || 0)}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${isMatchTransitioning ? '1' : '0'}:${walletStatus}:${serverBalance}:${serverDailyClaimDay ?? ''}:${fbSig}:${placeBetsGuardSig}:${joinSeatGuardSig}:${rosterSig}:${disconnectedSig}`;
+  return `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${Number(roomState.viewRev || 0)}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${isMatchTransitioning ? '1' : '0'}:${walletStatus}:${serverBalance}:${serverDailyClaimDay ?? ''}:${serverDailyClaimAtMs ?? ''}:${serverNextDailyClaimAtMs ?? ''}:${serverTimeMs ?? ''}:${fbSig}:${placeBetsGuardSig}:${joinSeatGuardSig}:${rosterSig}:${disconnectedSig}`;
 }
 
 export function createWalletSyncCoordinator(

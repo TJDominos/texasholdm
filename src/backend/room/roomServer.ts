@@ -232,9 +232,7 @@ export const royalBlackjackGameServer: GameServer<
 
       const isServerAgent =
         typeof input.actionSchemaId === "string" && input.actionSchemaId.trim().length > 0;
-      const effectiveTimeMs = isAuthoritativeEpochMs(input.timestamp)
-        ? input.timestamp
-        : serverTimeMs;
+      // Use strictly host-sampled ctx.serverTimeMs (never unverified client/input timestamps).
       const outcome = duplicateOutcome
         ? { status: duplicateOutcome.status, code: duplicateOutcome.code }
         : applyAuthoritativePlayerInput(
@@ -244,7 +242,8 @@ export const royalBlackjackGameServer: GameServer<
             input.data,
             broadcasts,
             isServerAgent,
-            effectiveTimeMs
+            serverTimeMs,
+            clientReqId || undefined
           );
       if (clientReqId) {
         const receipt = recordRoomActionOutcome(state, input.playerId, clientReqId, outcome);
@@ -311,6 +310,8 @@ export const royalBlackjackGameServer: GameServer<
     }
     await syncPlatformPlayerProfilesIntoState(state);
     if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
+    if (!state.lastDailyClaimAtMsByPlayer) state.lastDailyClaimAtMsByPlayer = {};
+    if (!state.lastDailyClaimOutcomeByPlayer) state.lastDailyClaimOutcomeByPlayer = {};
 
     if (!state.walletLedger && typeof state.walletCoins[playerId] !== "number") {
       state.durableWalletLoadedByPlayer[playerId] = false;

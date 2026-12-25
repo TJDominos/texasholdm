@@ -195,7 +195,7 @@ test("hosted wallet loading distinguishes legacy, missing, disabled, and deleted
   assert.deepEqual(Object.fromEntries(loaded.actionResults?.map((result) => [result.actionId, result.code ?? result.status])),
     { "load-alice": "applied", "load-bob": "applied", "premature-seat": "WALLET_LOADING" });
   const state = loaded.state;
-  assert.equal(data.schemas.get("playerStandings"), 3);
+  assert.equal(data.schemas.get("playerStandings"), 4);
   assert.equal(state.walletCoins[alice], 1250);
   assert.equal(state.walletLedger.accounts[alice].revision, 4);
   assert.equal(state.walletCoins[bob], 1000);

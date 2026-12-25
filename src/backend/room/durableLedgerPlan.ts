@@ -21,6 +21,7 @@ import {
   type WalletAccount,
   type WalletStanding,
 } from "./types";
+import { sanitizeDailyClaimAtMs } from "../platform/coinPackCatalog";
 import { buildCachedRoomPlayerViews, syncPlayerRegularBalanceAcrossTables } from "./walletAndPrivate";
 
 export const STANDINGS = "playerStandings";
@@ -28,7 +29,7 @@ export const COMMITS = "walletCommits";
 export const MAX_WALLETS_IN_BATCH = 24; // The 25th mutation records the atomic wallet commit in Game Data.
 
 export const standingsSchema: GameDataSchema = {
-  version: 3,
+  version: 4,
   fields: {
     season: "number",
     netProfit: "number",
@@ -37,6 +38,7 @@ export const standingsSchema: GameDataSchema = {
     blackjacks: "number",
     walletCoins: "number",
     lastDailyClaimDay: "string",
+    lastDailyClaimAtMs: "number",
     updatedAtMs: "number",
     reservedByMatch: "string",
   },
@@ -154,6 +156,10 @@ export function applyAccount(state: State, id: string, account: WalletAccount) {
   const lastDay = sanitizeDailyClaimDay(account.standing?.lastDailyClaimDay);
   if (lastDay) claims[id] = lastDay;
   else delete claims[id];
+  const claimAts = state.lastDailyClaimAtMsByPlayer ??= {};
+  const lastAtMs = sanitizeDailyClaimAtMs(account.standing?.lastDailyClaimAtMs);
+  if (lastAtMs !== null) claimAts[id] = lastAtMs;
+  else delete claimAts[id];
 }
 
 export function planMutations(previous: State, next: State): WalletMutation[] {
@@ -171,8 +177,11 @@ export function planMutations(previous: State, next: State): WalletMutation[] {
     const roundStats = stats.get(id);
     const walletCoins = next.walletCoins[id];
     const lastDailyClaimDay = next.lastDailyClaimDayByPlayer?.[id] ?? "";
+    const lastDailyClaimAtMs = sanitizeDailyClaimAtMs(next.lastDailyClaimAtMsByPlayer?.[id]) ?? 0;
+    const prevDailyClaimAtMs = sanitizeDailyClaimAtMs(previous.lastDailyClaimAtMsByPlayer?.[id]) ?? 0;
     const walletChanged = walletCoins !== previous.walletCoins[id] ||
-      lastDailyClaimDay !== (previous.lastDailyClaimDayByPlayer?.[id] ?? "");
+      lastDailyClaimDay !== (previous.lastDailyClaimDayByPlayer?.[id] ?? "") ||
+      lastDailyClaimAtMs !== prevDailyClaimAtMs;
     const heldHere = standing.reservedByMatch === next.matchId;
     if (!walletChanged && !roundStats && Boolean(neededReservation) === heldHere) continue;
     if (standing.reservedByMatch && !heldHere) throw new WalletFailure("WALLET_IN_USE");
@@ -194,6 +203,7 @@ export function planMutations(previous: State, next: State): WalletMutation[] {
         blackjacks: standing.blackjacks + (roundStats?.blackjacks ?? 0),
         updatedAtMs: Math.max(standing.updatedAtMs, deterministicTimestampMs(next)),
         lastDailyClaimDay,
+        lastDailyClaimAtMs,
         reservedByMatch: neededReservation,
       },
     });

@@ -104,59 +104,103 @@ async function setupLoadedRoom(data: MockWalletData, payments: MockPayments, pla
   return { server, state: load.state, players };
 }
 
-test("hosted daily claim credits +1000 once per day, persists lastDailyClaimDay, and prevents spoofing", async () => {
+test("hosted daily claim enforces rolling 24h cooldown on ctx.serverTimeMs, idempotency, and non-extending rejection", async () => {
   const data = new MockWalletData();
   const payments = new MockPayments();
   const { server, state: initial, players } = await setupLoadedRoom(data, payments);
+  const DAY_MS = 24 * 60 * 60 * 1000;
 
-  const serverTime = Date.UTC(2026, 11, 24, 22, 0, 0); // 2026-12-24 UTC
-  // Client passes spoofed future date -> server ignores spoofed date and uses UTC 2026-12-24.
-  const first = await server.tick(
+  // 1. Missing ctx.serverTimeMs rejects even if input.timestamp is present (never trusts unverified input.timestamp)
+  const noTime = await server.tick(
     {
       tick: 2,
       elapsedSeconds: 1,
-      serverTimeMs: serverTime,
-      inputs: [guardedInput(initial, alice, "claim-1", { action: "claim_refill", claimDay: "2099-01-01" })],
+      inputs: [guardedInput(initial, alice, "claim-no-time", { action: "claim_refill" }, Date.UTC(2026, 11, 24, 15, 50, 0))],
     },
     initial,
     players
   );
-  assert.deepEqual(first.actionResults, [{ actionId: "claim-1", status: "applied" }]);
-  assert.equal(first.state.walletCoins[alice], 2000);
-  assert.equal(first.state.lastDailyClaimDayByPlayer?.[alice], "2026-12-24");
+  assert.deepEqual(noTime.actionResults, [{ actionId: "claim-no-time", status: "rejected", code: "DAILY_CLAIM_TIME_UNAVAILABLE" }]);
+  assert.equal(noTime.state.walletCoins[alice], 1000);
+  assert.equal(noTime.state.lastDailyClaimAtMsByPlayer?.[alice], undefined);
 
-  const standing = data.standing(alice);
-  assert.equal(standing?.value.walletCoins, 2000);
-  assert.equal(standing?.value.lastDailyClaimDay, "2026-12-24");
-
-  // Second claim on the same day is rejected with DAILY_ALREADY_CLAIMED.
-  const dup = await server.tick(
+  // 2. First claim at 23:50 UTC+8 (15:50 UTC) succeeds, credits +1000, persists atomically, projects serverTimeMs & nextEligibleAtMs
+  const t0 = Date.UTC(2026, 11, 24, 15, 50, 0);
+  const first = await server.tick(
     {
       tick: 3,
+      elapsedSeconds: 1.5,
+      serverTimeMs: t0,
+      inputs: [guardedInput(noTime.state, alice, "claim-1", { action: "claim_refill" })],
+    },
+    noTime.state,
+    players
+  );
+  assert.deepEqual(first.actionResults, [{ actionId: "claim-1", status: "applied" }]);
+  assert.equal(first.state.walletCoins[alice], 2000);
+  assert.equal(first.state.lastDailyClaimAtMsByPlayer?.[alice], t0);
+  const standing = data.standing(alice);
+  assert.equal(standing?.value.walletCoins, 2000);
+  assert.equal(standing?.value.lastDailyClaimAtMs, t0);
+
+  const alicePriv = (first.playerViews?.[alice] as any)?.self?.privateState;
+  assert.equal(alicePriv?.serverTimeMs, t0);
+  assert.equal(alicePriv?.nextDailyClaimAtMs, t0 + DAY_MS);
+  assert.equal(alicePriv?.dailyClaim?.serverTimeMs, t0);
+  assert.equal(alicePriv?.dailyClaim?.nextEligibleAtMs, t0 + DAY_MS);
+  assert.equal(alicePriv?.dailyClaim?.result?.status, "applied");
+  assert.equal(alicePriv?.dailyClaim?.result?.reqId, "claim-1");
+
+  // 3. Re-submitting the SAME actionId ("claim-1") returns original applied outcome idempotently without re-crediting
+  const replay = await server.tick(
+    {
+      tick: 4,
       elapsedSeconds: 2,
-      serverTimeMs: serverTime + 5_000,
-      inputs: [guardedInput(first.state, alice, "claim-2", { action: "claim_refill", claimDay: "2026-12-24" })],
+      serverTimeMs: t0 + 10_000,
+      inputs: [guardedInput(first.state, alice, "claim-1", { action: "claim_refill" })],
     },
     first.state,
     players
   );
-  assert.deepEqual(dup.actionResults, [{ actionId: "claim-2", status: "rejected", code: "DAILY_ALREADY_CLAIMED" }]);
-  assert.equal(dup.state.walletCoins[alice], 2000);
+  assert.deepEqual(replay.actionResults, [{ actionId: "claim-1", status: "applied" }]);
+  assert.equal(replay.state.walletCoins[alice], 2000);
+  assert.equal(replay.state.lastDailyClaimAtMsByPlayer?.[alice], t0);
 
-  // Next calendar day (+1 day within +/-1 local tolerance) succeeds and persists.
-  const nextDay = await server.tick(
+  // 4. New actionId at t0 + 24h - 1ms (even across midnight!) is rejected and does NOT extend cooldown
+  const almostReady = await server.tick(
     {
-      tick: 4,
+      tick: 5,
       elapsedSeconds: 3,
-      serverTimeMs: serverTime + 86_400_000,
-      inputs: [guardedInput(dup.state, alice, "claim-3", { action: "claim_refill", claimDay: "2026-12-25" })],
+      serverTimeMs: t0 + DAY_MS - 1,
+      inputs: [guardedInput(replay.state, alice, "claim-early", { action: "claim_refill" })],
     },
-    dup.state,
+    replay.state,
     players
   );
-  assert.deepEqual(nextDay.actionResults, [{ actionId: "claim-3", status: "applied" }]);
-  assert.equal(nextDay.state.walletCoins[alice], 3000);
-  assert.equal(data.standing(alice)?.value.lastDailyClaimDay, "2026-12-25");
+  assert.deepEqual(almostReady.actionResults, [{ actionId: "claim-early", status: "rejected", code: "DAILY_ALREADY_CLAIMED" }]);
+  assert.equal(almostReady.state.walletCoins[alice], 2000);
+  assert.equal(almostReady.state.lastDailyClaimAtMsByPlayer?.[alice], t0, "Rejection must not extend cooldown");
+  const earlyPriv = (almostReady.playerViews?.[alice] as any)?.self?.privateState;
+  assert.equal(earlyPriv?.dailyClaim?.nextEligibleAtMs, t0 + DAY_MS);
+  assert.equal(earlyPriv?.dailyClaim?.result?.code, "DAILY_ALREADY_CLAIMED");
+
+  // 5. Exact 24 hours later (t0 + 86_400_000 ms) succeeds and advances rolling cooldown
+  const nextWindow = await server.tick(
+    {
+      tick: 6,
+      elapsedSeconds: 4,
+      serverTimeMs: t0 + DAY_MS,
+      inputs: [guardedInput(almostReady.state, alice, "claim-2", { action: "claim_refill" })],
+    },
+    almostReady.state,
+    players
+  );
+  assert.deepEqual(nextWindow.actionResults, [{ actionId: "claim-2", status: "applied" }]);
+  assert.equal(nextWindow.state.walletCoins[alice], 3000);
+  assert.equal(nextWindow.state.lastDailyClaimAtMsByPlayer?.[alice], t0 + DAY_MS);
+  assert.equal(data.standing(alice)?.value.lastDailyClaimAtMs, t0 + DAY_MS);
+  const nextPriv = (nextWindow.playerViews?.[alice] as any)?.self?.privateState;
+  assert.equal(nextPriv?.dailyClaim?.nextEligibleAtMs, t0 + 2 * DAY_MS);
 });
 
 test("hosted coin purchase never credits on POSTED/PROCESSING and credits once idempotently on purchase.fulfilled", async () => {

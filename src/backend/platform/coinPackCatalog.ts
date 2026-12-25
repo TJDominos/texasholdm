@@ -114,8 +114,7 @@ export function isPurchaseFulfillmentCommand(cmdType: unknown, cmdData: unknown)
   return false;
 }
 
-const DAY_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const ONE_DAY_MS = 86_400_000;
+export const DAILY_CLAIM_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 export function isAuthoritativeEpochMs(value: unknown): value is number {
   return (
@@ -126,27 +125,12 @@ export function isAuthoritativeEpochMs(value: unknown): value is number {
   );
 }
 
-/**
- * Resolves the authoritative YYYY-MM-DD claim day from a host-supplied UTC epoch
- * timestamp. Allows a valid client local calendar day within +/- 1 day of UTC
- * today so local midnight resets align with user expectations without allowing
- * future/past spoofing.
- */
-export function normalizeClaimDayKey(rawClaimDay: unknown, authoritativeTimeMs: number): string {
-  const utcToday = new Date(authoritativeTimeMs).toISOString().slice(0, 10);
-  if (typeof rawClaimDay !== "string") return utcToday;
-  const candidate = rawClaimDay.trim();
-  if (!DAY_KEY_REGEX.test(candidate)) return utcToday;
-
-  const [y, m, d] = candidate.split("-").map(Number);
-  const candidateUtcMs = Date.UTC(y, m - 1, d);
-  if (!Number.isFinite(candidateUtcMs)) return utcToday;
-  if (new Date(candidateUtcMs).toISOString().slice(0, 10) !== candidate) return utcToday;
-
-  const [uy, um, ud] = utcToday.split("-").map(Number);
-  const utcTodayMs = Date.UTC(uy, um - 1, ud);
-  if (Math.abs(candidateUtcMs - utcTodayMs) <= ONE_DAY_MS) {
-    return candidate;
-  }
-  return utcToday;
+export function sanitizeDailyClaimAtMs(value: unknown): number | null {
+  return isAuthoritativeEpochMs(value) ? value : null;
 }
+
+export function computeNextDailyClaimAtMs(lastClaimAtMs: unknown): number | null {
+  const clean = sanitizeDailyClaimAtMs(lastClaimAtMs);
+  return clean !== null ? clean + DAILY_CLAIM_COOLDOWN_MS : null;
+}
+

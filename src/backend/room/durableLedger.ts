@@ -100,6 +100,8 @@ export function createHostedRoomServer(
         standing.walletCoins > Number.MAX_SAFE_INTEGER ||
         !Number.isFinite(standing.updatedAtMs) || !Number.isFinite(standing.season) ||
         ![standing.netProfit, standing.handsPlayed, standing.handsWon, standing.blackjacks].every(Number.isSafeInteger) ||
+        (standing.lastDailyClaimAtMs !== undefined &&
+          (!Number.isSafeInteger(standing.lastDailyClaimAtMs) || standing.lastDailyClaimAtMs < 0)) ||
         (standing.reservedByMatch !== undefined && typeof standing.reservedByMatch !== "string")) {
       throw new WalletFailure("WALLET_INVALID_RECORD");
     }

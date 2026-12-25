@@ -326,6 +326,17 @@ export interface GameStore {
   personalArchiveError: string | null;
   personalArchiveLastFetchedAt: number | null;
   lastDailyClaimDay: string | null;
+  dailyClaimServerTimeMs: number | null;
+  lastDailyClaimAtMs: number | null;
+  nextDailyClaimAtMs: number | null;
+  dailyClaimSyncedAtPerfMs: number | null;
+  lastDailyClaimResult: {
+    reqId?: string;
+    status: 'applied' | 'rejected';
+    code?: string;
+    atMs?: number;
+    nextEligibleAtMs?: number | null;
+  } | null;
 
   fetchPersonalArchive: (force?: boolean) => Promise<void>;
   fetchGameOwnerStatus: () => Promise<boolean>;

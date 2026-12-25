@@ -60,7 +60,7 @@ export type BlackjackPlayerInput = (
   | { action: "double_down"; tableId?: string; seatIndex: number }
   | { action: "split"; tableId?: string; seatIndex: number }
   | { action: "buy_insurance"; tableId?: string; seatIndex: number }
-  | { action: "claim_refill"; tableId?: string; claimDay?: string }
+  | { action: "claim_refill"; tableId?: string }
   | { action: "tip_player"; tableId?: string; toPlayerId: string; seatIndex?: number; amount: number }
   | { action: "buy_coins"; itemId?: string; requestId?: string; usdAmount?: number }
   | { action: "ready_next"; tableId?: string }
@@ -306,6 +306,14 @@ export interface BlackjackCarryover {
   ownerPlayerIds?: string[];
 }
 
+export interface DailyClaimOutcomeRecord {
+  reqId?: string;
+  status: "applied" | "rejected";
+  code?: string;
+  atMs?: number;
+  nextEligibleAtMs?: number | null;
+}
+
 export interface WalletStanding {
   season: number;
   netProfit: number;
@@ -315,6 +323,7 @@ export interface WalletStanding {
   walletCoins: number;
   updatedAtMs: number;
   lastDailyClaimDay?: string;
+  lastDailyClaimAtMs?: number;
   reservedByMatch?: string;
 }
 
@@ -396,6 +405,8 @@ export interface RoyalBlackjackRoomState {
   fulfilledPurchaseRequestIds?: Record<string, true>;
   durableWalletLoadedByPlayer?: Record<string, boolean>;
   lastDailyClaimDayByPlayer?: Record<string, string>;
+  lastDailyClaimAtMsByPlayer?: Record<string, number>;
+  lastDailyClaimOutcomeByPlayer?: Record<string, DailyClaimOutcomeRecord>;
   lastTipEvent?: TipEventRecord | null;
   tipSeq?: number;
   viewRev?: number;

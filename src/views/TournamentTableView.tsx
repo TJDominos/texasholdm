@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useGameStore } from '@/store/gameStore';
-import { getLocalCalendarDayKey } from '@/store/game/walletActions';
+import { createDailyClaimClockAnchor, isDailyClaimCoolingDown, readMonotonicNowMs } from '@/lib/dailyClaimCountdown';
 import {
   useUIStore, selectShowTournamentHistory, selectShowRules, selectIsMuted,
   selectShakeSeats, selectIsTablePlayersOpen, selectConfirmAction, selectPersonaComboOffset,
@@ -36,7 +36,8 @@ export function TournamentTableView({
 }) {
   const {
     tables, activeTableId, currentUser, joinTable, leaveTable, startGame,
-    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, walletStatus,
+    gameRecords: allGameRecords, refillGameCoins, dailyClaimServerTimeMs, nextDailyClaimAtMs,
+    dailyClaimSyncedAtPerfMs, walletStatus,
     roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
@@ -211,8 +212,12 @@ export function TournamentTableView({
     const ticketPriceCoins = trn?.ticketPrice || 100;
     const lockedAllowance = trn?.startingChips || 5000;
     const canAffordTicket = (currentUser.balance || 0) >= ticketPriceCoins;
-    const todayKey = getLocalCalendarDayKey();
-    const canClaimDaily = !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
+    const nowPerf = readMonotonicNowMs();
+    const claimAnchor = createDailyClaimClockAnchor(
+      { serverTimeMs: dailyClaimServerTimeMs, nextEligibleAtMs: nextDailyClaimAtMs },
+      dailyClaimSyncedAtPerfMs ?? nowPerf
+    );
+    const canClaimDaily = !isDailyClaimCoolingDown(claimAnchor, nowPerf);
 
     setConfirmAction({
       title: 'Purchase Tournament Ticket',

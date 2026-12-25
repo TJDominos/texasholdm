@@ -81,17 +81,21 @@ export function createWalletActions(set: SetFn, get: GetFn) {
       if (existing) return existing;
 
       const targetTableId = tableId || activeTableId || Object.keys(tables)[0];
-      const claimDay = getLocalCalendarDayKey();
       const promise = dispatchConfirmed({
         action: 'claim_refill',
-        claimDay,
         ...(targetTableId ? { tableId: targetTableId } : {}),
       })
         .then((res) => {
           if (!res.ok && (res.code === 'DAILY_ALREADY_CLAIMED' || res.code === 'DAILY_CLAIM_ALREADY_USED')) {
             return {
               ...res,
-              error: "Today's free 1,000 Coins have already been claimed. Come back tomorrow!",
+              error: 'Free 1,000 Coins can be claimed once every 24 hours.',
+            };
+          }
+          if (!res.ok && res.code === 'DAILY_CLAIM_TIME_UNAVAILABLE') {
+            return {
+              ...res,
+              error: 'Authoritative server clock is unavailable. Please try again in a moment.',
             };
           }
           return res;

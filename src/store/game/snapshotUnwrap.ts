@@ -82,6 +82,12 @@ export function unwrapOnlineRoomState(
       if (Object.hasOwn(privateState, 'lastDailyClaimDay')) {
         base.lastDailyClaimDayByPlayer = { [pid]: privateState.lastDailyClaimDay };
       }
+      if (Object.hasOwn(privateState, 'lastDailyClaimAtMs')) {
+        base.lastDailyClaimAtMsByPlayer = { [pid]: privateState.lastDailyClaimAtMs };
+      }
+      if (typeof privateState.serverTimeMs === 'number' && Number.isSafeInteger(privateState.serverTimeMs) && privateState.serverTimeMs > 0) {
+        base.lastServerTimeMs = privateState.serverTimeMs;
+      }
       if (privateState.tableBalances && base.customTables) {
         base.customTables = { ...base.customTables };
         for (const [tableId, balance] of Object.entries(privateState.tableBalances)) {

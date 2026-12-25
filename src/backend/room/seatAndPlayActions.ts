@@ -36,7 +36,8 @@ export function applyAuthoritativePlayerInput(
   data: BlackjackPlayerInput,
   broadcasts: unknown[],
   isServerAgent = false,
-  receivedAtMs?: number
+  receivedAtMs?: number,
+  actionReqId?: string
 ): InputApplyOutcome {
   if (!data || typeof data !== "object" || typeof data.action !== "string") {
     return { status: "rejected", code: "INVALID_INPUT" };
@@ -112,7 +113,15 @@ export function applyAuthoritativePlayerInput(
     return { status: "applied" };
   }
 
-  const economyOutcome = applyEconomyTargetAction(state, target, playerId, data, broadcasts, receivedAtMs);
+  const economyOutcome = applyEconomyTargetAction(
+    state,
+    target,
+    playerId,
+    data,
+    broadcasts,
+    receivedAtMs,
+    actionReqId
+  );
   if (economyOutcome) return economyOutcome;
 
   if (data.action === "join_seat") {

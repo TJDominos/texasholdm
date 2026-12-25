@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useGameStore, isPrivateSessionRegularTable } from '@/store/gameStore';
-import { getLocalCalendarDayKey } from '@/store/game/walletActions';
+import { createDailyClaimClockAnchor, isDailyClaimCoolingDown, readMonotonicNowMs } from '@/lib/dailyClaimCountdown';
 import {
   useUIStore, selectAutoDeal, selectShowRules, selectIsMuted, selectShakeSeats,
   selectIsTablePlayersOpen, selectConfirmAction, selectPersonaComboOffset,
@@ -34,7 +34,8 @@ export function RegularTableView({
   const {
     tables, activeTableId, currentUser, disconnectedPlayerIds, leaveTable, joinTable,
     buyInTableChips, depositLiquidity, withdrawLiquidity, closeTable, startGame,
-    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, walletStatus,
+    gameRecords: allGameRecords, refillGameCoins, dailyClaimServerTimeMs, nextDailyClaimAtMs,
+    dailyClaimSyncedAtPerfMs, walletStatus,
     roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
@@ -113,12 +114,16 @@ export function RegularTableView({
       if (isPrivateSession) {
         setBuyInModalState({ mode: 'topup' });
       } else {
-        const todayKey = getLocalCalendarDayKey();
-        const canClaimDaily = !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
+        const nowPerf = readMonotonicNowMs();
+        const claimAnchor = createDailyClaimClockAnchor(
+          { serverTimeMs: dailyClaimServerTimeMs, nextEligibleAtMs: nextDailyClaimAtMs },
+          dailyClaimSyncedAtPerfMs ?? nowPerf
+        );
+        const canClaimDaily = !isDailyClaimCoolingDown(claimAnchor, nowPerf);
         if (canClaimDaily) {
           setConfirmAction({
             title: 'Daily Free +1,000 Coins',
-            message: 'Your balance is 0. Claim your daily free 1,000 Coins to continue playing!',
+            message: 'Your balance is 0. Claim your free 1,000 Coins (available every 24h) to continue playing!',
             confirmText: 'Claim +1,000 Coins',
             onConfirm: async () => {
               await refillGameCoins(table.id);
@@ -128,7 +133,7 @@ export function RegularTableView({
           setConfirmAction({
             title: 'Insufficient Coins',
             message:
-              "Your balance is 0 and today's free 1,000 Coins have already been claimed. Use the Coins menu to purchase more Coins.",
+              'Your balance is 0 and your free 1,000 Coins are currently on 24-hour cooldown. Use the Coins menu to purchase more Coins.',
             confirmText: 'OK',
             onConfirm: () => {},
           });

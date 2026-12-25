@@ -236,9 +236,9 @@ export function isIntentStillValidOnNewerSnapshot(
   }
 
   if (actionName === "claim_refill") {
-    const initDay = initialState.lastDailyClaimDayByPlayer?.[playerId] || "";
-    const nextDay = newerState.lastDailyClaimDayByPlayer?.[playerId] || "";
-    if (initDay !== nextDay) {
+    const initAt = initialState.lastDailyClaimAtMsByPlayer?.[playerId] ?? 0;
+    const nextAt = newerState.lastDailyClaimAtMsByPlayer?.[playerId] ?? 0;
+    if (initAt !== nextAt) {
       return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
     }
     return { valid: true };

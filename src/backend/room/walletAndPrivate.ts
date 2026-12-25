@@ -1,3 +1,8 @@
+import {
+  computeNextDailyClaimAtMs,
+  isAuthoritativeEpochMs,
+  sanitizeDailyClaimAtMs,
+} from "../platform/coinPackCatalog";
 import { projectBlackjackRoomState } from "../platformContract";
 import { buildPlayerRoomActionGuards } from "./actionGuard";
 import {
@@ -222,6 +227,10 @@ export function buildRoomPlayerViews(
   const targetRoster = rosterPlayers !== undefined ? rosterPlayers : state.players || [];
   for (const pid of targetRoster) {
     if (!pid) continue;
+    const serverTimeMs = isAuthoritativeEpochMs(state.lastServerTimeMs) ? state.lastServerTimeMs : null;
+    const lastDailyClaimAtMs = sanitizeDailyClaimAtMs(state.lastDailyClaimAtMsByPlayer?.[pid]);
+    const nextDailyClaimAtMs = computeNextDailyClaimAtMs(lastDailyClaimAtMs);
+    const dailyClaimResult = state.lastDailyClaimOutcomeByPlayer?.[pid] ?? null;
     const basePriv = (projection.privateStates[pid] as Record<string, unknown> | undefined) || {
       playerId: pid,
       isGameOwner: ownerSet.has(pid),
@@ -229,6 +238,16 @@ export function buildRoomPlayerViews(
       walletCoins: state.walletCoins?.[pid] || 0,
       durableWalletLoaded: state.durableWalletLoadedByPlayer?.[pid] ?? false,
       lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
+      serverTimeMs,
+      lastDailyClaimAtMs,
+      nextDailyClaimAtMs,
+      dailyClaimResult,
+      dailyClaim: {
+        serverTimeMs,
+        lastClaimAtMs: lastDailyClaimAtMs,
+        nextEligibleAtMs: nextDailyClaimAtMs,
+        result: dailyClaimResult,
+      },
       mySeats: [],
       actionGuardsByTable: buildPlayerRoomActionGuards(state, pid),
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],

@@ -42,15 +42,15 @@ export const persistedPlayerWallets: Record<string, number> = (() => {
   return {};
 })();
 
-export const persistedPlayerDailyClaims: Record<string, string> = (() => {
+export const persistedPlayerDailyClaims: Record<string, number> = (() => {
   try {
     if (fs.existsSync(DAILY_CLAIMS_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(DAILY_CLAIMS_FILE, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const out: Record<string, string> = {};
+        const out: Record<string, number> = {};
         for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.trim())) {
-            out[k] = v.trim();
+          if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) {
+            out[k] = v;
           }
         }
         return out;
@@ -135,15 +135,14 @@ export function syncRoomWalletsToPersistentStore(state: any) {
     }
     if (changed) savePersistedWallets();
   }
-  if (state?.lastDailyClaimDayByPlayer && typeof state.lastDailyClaimDayByPlayer === "object") {
+  if (state?.lastDailyClaimAtMsByPlayer && typeof state.lastDailyClaimAtMsByPlayer === "object") {
     let claimsChanged = false;
-    for (const [pid, day] of Object.entries(state.lastDailyClaimDayByPlayer)) {
+    for (const [pid, atMs] of Object.entries(state.lastDailyClaimAtMsByPlayer)) {
       if (pid.startsWith("bot_")) continue;
-      if (typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day.trim())) {
-        const cleanDay = day.trim();
+      if (typeof atMs === "number" && Number.isSafeInteger(atMs) && atMs > 0) {
         const prev = persistedPlayerDailyClaims[pid];
-        if (!prev || cleanDay > prev) {
-          persistedPlayerDailyClaims[pid] = cleanDay;
+        if (!prev || atMs > prev) {
+          persistedPlayerDailyClaims[pid] = atMs;
           claimsChanged = true;
         }
       }
