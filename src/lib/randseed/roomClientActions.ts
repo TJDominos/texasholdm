@@ -100,7 +100,7 @@ async function waitForMatchRolloverIfOver(
 async function waitForNewerTick(
   ctx: ConfirmedActionContext,
   submittedTick: number,
-  maxWaitMs = 250
+  maxWaitMs = 1200
 ): Promise<RoomSnapshot | undefined> {
   const readSnap = () => ctx.getRoomClient()?.snapshot ?? ctx.getLatestSnapshot();
   let snap = readSnap();

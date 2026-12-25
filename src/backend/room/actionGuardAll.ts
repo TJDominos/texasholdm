@@ -67,7 +67,12 @@ export interface GuardableSeatLike {
   playerId?: string | null;
   userId?: string | null;
   isSplitHand?: boolean;
-  hand?: { status?: string | null } | null;
+  hand?: {
+    status?: string | null;
+    streetBet?: number;
+    folded?: boolean;
+    allIn?: boolean;
+  } | null;
 }
 
 export interface GuardableTableLike {
@@ -80,13 +85,19 @@ export interface GuardableTableLike {
   hasTableCode?: boolean;
   tableCode?: string;
   liquidity?: number;
+  minBet?: number;
+  maxBet?: number;
   roundsPlayed?: number;
+  handSeq?: number;
   currentTurnSeatIndex?: number;
   seats?: GuardableSeatLike[];
   balances?: Record<string, number>;
   holdem?: {
+    handId?: number;
     street?: string;
+    pot?: number;
     currentBet?: number;
+    minRaise?: number;
     actedThisStreet?: unknown[];
   } | null;
 }
@@ -289,6 +300,8 @@ export function computeActionGuardFromNormalizedState(
 
   if (!isTargetOpen(target, tableId)) return null;
 
+  const minBet = Math.max(0, Math.round(Number(target.minBet) || 0));
+
   if (actionName === "join_seat") {
     const phaseSittable =
       target.phase === "betting" ||
@@ -301,13 +314,26 @@ export function computeActionGuardFromNormalizedState(
     const seat = mappedIdx >= 0 ? baseSeats[mappedIdx] : undefined;
     if (!seat || getSeatPlayerId(seat) !== null) return null;
     if (seats.some((s) => getSeatPlayerId(s) === playerId)) return null;
-    return formatValidToken(`sit:v1:${tid}:s${mappedIdx}:m${mode}`);
+    return formatValidToken(`sit:v1:${tid}:s${mappedIdx}:m${mode}:mb${minBet}`);
   }
 
   if (actionName === "place_bets" || actionName === "place_bet" || actionName === "start_game") {
     if (target.phase !== "betting" && target.phase !== "settled") return null;
     const currentSeatIndices = getPlayerBaseSeats(seats, playerId);
     if (currentSeatIndices.length === 0) return null;
+    const knownTableBal = target.balances?.[playerId];
+    const knownWalletBal = roomState.walletCoins?.[playerId];
+    const effectiveKnownBal =
+      target.mode === "tournament" || isPrivateRegularSubTable(target, tableId)
+        ? typeof knownTableBal === "number"
+          ? knownTableBal
+          : undefined
+        : typeof knownWalletBal === "number"
+        ? knownWalletBal
+        : typeof knownTableBal === "number"
+        ? knownTableBal
+        : undefined;
+    if (typeof effectiveKnownBal === "number" && effectiveKnownBal <= 0) return null;
     if (Array.isArray(actionData.seatIndices) && actionData.seatIndices.length > 0) {
       const requested = Array.from(
         new Set(
@@ -327,7 +353,7 @@ export function computeActionGuardFromNormalizedState(
       const mapped = mapBaseSeatIndex(seats, actionData.seatIndex);
       if (mapped < 0 || !currentSeatIndices.includes(mapped)) return null;
     }
-    return formatValidToken(`deal:v1:${tid}:r${round}:p${phase}:s${currentSeatIndices.join(".")}`);
+    return formatValidToken(`deal:v1:${tid}:r${round}:p${phase}:mb${minBet}:s${currentSeatIndices.join(".")}`);
   }
 
   if (TURN_ACTION_SET.has(actionName)) {
@@ -337,16 +363,27 @@ export function computeActionGuardFromNormalizedState(
     if (turnIdx < 0) return null;
     if (typeof actionData.seatIndex === "number" && actionData.seatIndex !== turnIdx) return null;
     const activeSeat = seats[turnIdx];
-    if (!activeSeat || getSeatPlayerId(activeSeat) !== playerId || activeSeat.hand?.status !== "playing") {
+    if (
+      !activeSeat ||
+      getSeatPlayerId(activeSeat) !== playerId ||
+      activeSeat.hand?.status !== "playing" ||
+      activeSeat.hand?.folded === true ||
+      activeSeat.hand?.allIn === true
+    ) {
       return null;
     }
+    const shortTid = sanitizeGuardSegment(tableId, 32);
+    const handId = Math.max(0, Math.trunc(Number(target.holdem.handId ?? target.handSeq) || 0));
     const street = sanitizeGuardSegment(String(target.holdem.street || "preflop"), 10);
     const curBet = Math.max(0, Math.round(Number(target.holdem.currentBet) || 0));
+    const pot = Math.max(0, Math.round(Number(target.holdem.pot) || 0));
+    const minRaise = Math.max(0, Math.round(Number(target.holdem.minRaise) || 0));
+    const myStreetBet = Math.max(0, Math.round(Number(activeSeat.hand?.streetBet) || 0));
     const actedCount = Array.isArray(target.holdem.actedThisStreet)
       ? target.holdem.actedThisStreet.length
       : 0;
     return formatValidToken(
-      `turn:v1:${tid}:r${round}:st${street}:s${turnIdx}:b${curBet}:a${actedCount}`
+      `turn:v1:${shortTid}:r${round}:h${handId}:st${street}:s${turnIdx}:b${curBet}:p${pot}:mr${minRaise}:sb${myStreetBet}:a${actedCount}`
     );
   }
 
@@ -381,7 +418,12 @@ export function computeActionGuardFromNormalizedState(
     if (!isPrivateRegularSubTable(target, tableId)) return null;
     if (target.phase !== "betting" && target.phase !== "settled") return null;
     const tableBal = Math.max(0, Math.floor(Number(target.balances?.[playerId] ?? 0)));
-    return formatValidToken(`buyin:v1:${tid}:r${round}:p${phase}:b${tableBal}`);
+    const wallet = Math.max(
+      0,
+      Math.floor(Number(roomState.walletCoins?.[playerId] ?? roomState.balances?.[playerId] ?? 0))
+    );
+    const shortTid = sanitizeGuardSegment(tableId, 32);
+    return formatValidToken(`buyin:v1:${shortTid}:r${round}:p${phase}:mb${minBet}:b${tableBal}:w${wallet}`);
   }
 
   if (actionName === "ready_next") {

@@ -173,10 +173,21 @@ export function isIntentStillValidOnNewerSnapshot(
   const { table: initTable } = resolveNormalizedTable(initialState, action);
   const { table: nextTable } = resolveNormalizedTable(newerState, action);
 
+  if (actionName === "join_seat") {
+    const initMinBet = Math.max(0, Math.round(Number(initTable?.minBet) || 0));
+    const nextMinBet = Math.max(0, Math.round(Number(nextTable?.minBet) || 0));
+    if (initMinBet !== nextMinBet) {
+      return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
+    }
+    return { valid: true };
+  }
+
   if (actionName === "place_bets" || actionName === "place_bet" || actionName === "start_game") {
     const initRound = Math.max(0, Math.trunc(Number(initTable?.roundsPlayed) || 0));
     const nextRound = Math.max(0, Math.trunc(Number(nextTable?.roundsPlayed) || 0));
-    if (initRound !== nextRound) {
+    const initMinBet = Math.max(0, Math.round(Number(initTable?.minBet) || 0));
+    const nextMinBet = Math.max(0, Math.round(Number(nextTable?.minBet) || 0));
+    if (initRound !== nextRound || initMinBet !== nextMinBet) {
       return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
     }
     const initSeats = getBaseSeatIndicesForPlayer(initTable, playerId);
@@ -200,7 +211,12 @@ export function isIntentStillValidOnNewerSnapshot(
     if (!initGuard || initGuard !== newerGuard) {
       return {
         valid: false,
-        reasonCode: nextTable?.phase !== "playing" ? "INVALID_PHASE" : "NOT_YOUR_TURN",
+        reasonCode:
+          nextTable?.phase !== "playing"
+            ? "INVALID_PHASE"
+            : nextTable?.currentTurnSeatIndex !== initTable?.currentTurnSeatIndex
+              ? "NOT_YOUR_TURN"
+              : ACTION_PRECONDITION_FAILED_CODE,
       };
     }
     return { valid: true };
@@ -231,9 +247,22 @@ export function isIntentStillValidOnNewerSnapshot(
   if (actionName === "table_buy_in") {
     const initRound = Math.max(0, Math.trunc(Number(initTable?.roundsPlayed) || 0));
     const nextRound = Math.max(0, Math.trunc(Number(nextTable?.roundsPlayed) || 0));
+    const initMinBet = Math.max(0, Math.round(Number(initTable?.minBet) || 0));
+    const nextMinBet = Math.max(0, Math.round(Number(nextTable?.minBet) || 0));
     const initBal = Math.floor(Number(initTable?.balances?.[playerId] ?? 0));
     const nextBal = Math.floor(Number(nextTable?.balances?.[playerId] ?? 0));
-    if (initRound !== nextRound || initBal !== nextBal) {
+    const initWallet = Math.floor(
+      Number(initialState.walletCoins?.[playerId] ?? initialState.balances?.[playerId] ?? 0)
+    );
+    const nextWallet = Math.floor(
+      Number(newerState.walletCoins?.[playerId] ?? newerState.balances?.[playerId] ?? 0)
+    );
+    if (
+      initRound !== nextRound ||
+      initMinBet !== nextMinBet ||
+      initBal !== nextBal ||
+      initWallet !== nextWallet
+    ) {
       return { valid: false, reasonCode: ACTION_PRECONDITION_FAILED_CODE };
     }
     return { valid: true };

@@ -66,6 +66,7 @@ export function applyHoldemPlayerAction(
       advanceTurnOrSettle(rootState, target, broadcasts);
       return { status: "applied" };
     }
+    if (stack <= 0) return { status: "rejected", code: "INSUFFICIENT_FUNDS" };
     const { deducted, stackAfter } = deductHoldemChips(rootState, target, playerId, toCall);
     hand.streetBet = currentStreetBet + deducted;
     hand.totalCommitted = (hand.totalCommitted || 0) + deducted;
@@ -105,17 +106,36 @@ export function applyHoldemPlayerAction(
     return { status: "applied" };
   }
 
+  if (stack <= 0) return { status: "rejected", code: "INSUFFICIENT_FUNDS" };
+  const isBot = playerId.startsWith("bot_");
   const maxStreetBet = currentStreetBet + stack;
   const minRaiseTarget =
     holdem.currentBet === 0
       ? holdem.bigBlind
       : holdem.currentBet + Math.max(holdem.bigBlind, holdem.minRaise);
 
-  let targetStreetBet = Math.round(Number(rawAmount) || minRaiseTarget);
-  if (targetStreetBet >= maxStreetBet) {
-    targetStreetBet = maxStreetBet;
-  } else if (targetStreetBet < minRaiseTarget) {
-    targetStreetBet = Math.min(maxStreetBet, minRaiseTarget);
+  let targetStreetBet: number;
+  if (isBot) {
+    targetStreetBet = Math.round(Number(rawAmount) || minRaiseTarget);
+    if (targetStreetBet >= maxStreetBet) {
+      targetStreetBet = maxStreetBet;
+    } else if (targetStreetBet < minRaiseTarget) {
+      targetStreetBet = Math.min(maxStreetBet, minRaiseTarget);
+    }
+  } else {
+    if (typeof rawAmount !== "number" || !Number.isFinite(rawAmount) || rawAmount <= 0) {
+      return { status: "rejected", code: "INVALID_RAISE_AMOUNT" };
+    }
+    targetStreetBet = Math.round(rawAmount);
+    if (targetStreetBet > maxStreetBet) {
+      return { status: "rejected", code: "INSUFFICIENT_FUNDS" };
+    }
+    if (targetStreetBet <= currentStreetBet || targetStreetBet <= holdem.currentBet) {
+      return { status: "rejected", code: "INVALID_RAISE_AMOUNT" };
+    }
+    if (targetStreetBet < minRaiseTarget && targetStreetBet !== maxStreetBet) {
+      return { status: "rejected", code: "INVALID_RAISE_AMOUNT" };
+    }
   }
 
   const needed = Math.max(0, targetStreetBet - currentStreetBet);

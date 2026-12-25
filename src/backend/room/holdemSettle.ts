@@ -224,6 +224,7 @@ export function runDealerAndSettle(
   target.phase = "settled";
   target.currentTurnSeatIndex = -1;
   target.phaseStartElapsedSec = rootState.elapsedSeconds;
+  delete target.turnDeadlineMs;
   target.lastSettlementUnit = buildSettlementUnit(rootState, target, perPlayerStats);
   const nowTimestamp = deterministicTimestampMs(rootState);
   const summaryObj: RoomRoundSummary = {

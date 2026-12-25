@@ -1,4 +1,5 @@
 import type { TickContext } from "../serverSdk/core";
+import { isAuthoritativeEpochMs } from "../platform/coinPackCatalog";
 import { decideHoldemBotAction } from "../texasHoldemEngine";
 import { resolveStateRootSeed, restoreTargetRng } from "./deckAndVrf";
 import {
@@ -17,9 +18,79 @@ import {
   isSubTable,
   type BlackjackHostCommand,
   type BlackjackPlayerInput,
+  type RoomSeatState,
   type RoyalBlackjackRoomState,
   type TableExecutionTarget,
 } from "./types";
+
+export function isHumanTurnExpired(
+  state: RoyalBlackjackRoomState,
+  target: TableExecutionTarget,
+  activePid: string,
+  elapsedSeconds: number,
+  serverTimeMs: number | undefined,
+  disconnectGraceSec: number,
+  lagGraceSec: number
+): boolean {
+  const disconnectedAt = state.disconnectedAtElapsedSec?.[activePid];
+  const disconnectedAtMs = state.disconnectedAtServerTimeMs?.[activePid];
+  const alreadyEvicted = !state.players.includes(activePid) && disconnectedAt === undefined;
+  if (alreadyEvicted) return true;
+  if (disconnectedAt !== undefined) {
+    if (elapsedSeconds - disconnectedAt > disconnectGraceSec) return true;
+    if (
+      serverTimeMs !== undefined &&
+      typeof disconnectedAtMs === "number" &&
+      serverTimeMs - disconnectedAtMs > disconnectGraceSec * 1000
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (elapsedSeconds - target.phaseStartElapsedSec > target.actionTimeLimitSec + lagGraceSec) {
+    return true;
+  }
+  if (
+    serverTimeMs !== undefined &&
+    typeof target.turnDeadlineMs === "number" &&
+    serverTimeMs >= target.turnDeadlineMs
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isBettingSeatExpired(
+  state: RoyalBlackjackRoomState,
+  target: TableExecutionTarget,
+  seat: RoomSeatState,
+  elapsedSeconds: number,
+  serverTimeMs: number | undefined,
+  disconnectGraceSec: number
+): boolean {
+  if (!seat.playerId || seat.playerId.startsWith("bot_") || seat.isReady) return false;
+  const disconnectedAt = state.disconnectedAtElapsedSec?.[seat.playerId];
+  const disconnectedAtMs = state.disconnectedAtServerTimeMs?.[seat.playerId];
+  if (disconnectedAt !== undefined) {
+    const expiredByElapsed = elapsedSeconds - disconnectedAt > disconnectGraceSec;
+    const expiredByWall =
+      serverTimeMs !== undefined &&
+      typeof disconnectedAtMs === "number" &&
+      serverTimeMs - disconnectedAtMs > disconnectGraceSec * 1000;
+    return expiredByElapsed || expiredByWall;
+  }
+  if (typeof seat.seatedAtElapsedSec === "number") {
+    if (elapsedSeconds - seat.seatedAtElapsedSec > target.actionTimeLimitSec + 2) return true;
+  }
+  if (
+    serverTimeMs !== undefined &&
+    typeof seat.betDeadlineMs === "number" &&
+    serverTimeMs >= seat.betDeadlineMs
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function canFastPathIdleTick(
   ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>,
@@ -34,6 +105,7 @@ export function canFastPathIdleTick(
     typeof prevState.lagGraceSec === "number"
       ? prevState.lagGraceSec
       : DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
+  const serverTimeMs = isAuthoritativeEpochMs(ctx.serverTimeMs) ? ctx.serverTimeMs : undefined;
 
   if (ctx.inputs.length > 0 || (ctx.commands?.length ?? 0) > 0) return false;
   if (typeof prevState.viewRev !== "number" || prevState.viewRev <= 0) return false;
@@ -44,8 +116,15 @@ export function canFastPathIdleTick(
     }
   }
   const prevDisconnected = prevState.disconnectedAtElapsedSec || {};
-  for (const disconnectedAt of Object.values(prevDisconnected)) {
+  const prevDisconnectedMs = prevState.disconnectedAtServerTimeMs || {};
+  for (const [pid, disconnectedAt] of Object.entries(prevDisconnected)) {
     if (ctx.elapsedSeconds - disconnectedAt > disconnectGraceSecPrev) return false;
+    if (serverTimeMs !== undefined) {
+      const discMs = prevDisconnectedMs[pid];
+      if (typeof discMs !== "number" || serverTimeMs - discMs > disconnectGraceSecPrev * 1000) {
+        return false;
+      }
+    }
   }
 
   const checkDealerTurnReady = (target: TableExecutionTarget): boolean => {
@@ -53,7 +132,7 @@ export function canFastPathIdleTick(
     return ctx.elapsedSeconds >= (target.holdem?.nextRunoutAtElapsedSec ?? 0);
   };
 
-  const checkActiveTurnTimedOut = (target: TableExecutionTarget): boolean => {
+  const checkActiveTurnReadyOrExpired = (target: TableExecutionTarget): boolean => {
     if (target.phase !== "playing") return false;
     const activeSeat = target.seats[target.currentTurnSeatIndex];
     if (!activeSeat || !activeSeat.hand || activeSeat.hand.status !== "playing") return false;
@@ -66,41 +145,51 @@ export function canFastPathIdleTick(
       );
       return ctx.elapsedSeconds >= readyAt;
     }
-    const disconnectedAt = prevDisconnected[activePid];
-    const alreadyEvicted = !prevState.players.includes(activePid) && disconnectedAt === undefined;
-    if (alreadyEvicted) return true;
-    if (disconnectedAt !== undefined) {
-      return ctx.elapsedSeconds - disconnectedAt > disconnectGraceSecPrev;
-    }
-    return ctx.elapsedSeconds - target.phaseStartElapsedSec > target.actionTimeLimitSec + lagGraceSecPrev;
+    if (serverTimeMs !== undefined && typeof target.turnDeadlineMs !== "number") return true;
+    return isHumanTurnExpired(
+      prevState,
+      target,
+      activePid,
+      ctx.elapsedSeconds,
+      serverTimeMs,
+      disconnectGraceSecPrev,
+      lagGraceSecPrev
+    );
   };
 
-  const checkBettingSeatTimedOut = (target: TableExecutionTarget): boolean => {
+  const checkBettingSeatNeedsWork = (target: TableExecutionTarget): boolean => {
     if (target.phase !== "betting" || target.mode === "tournament") return false;
     for (const seat of target.seats) {
       if (!seat.playerId || seat.playerId.startsWith("bot_") || seat.isReady) continue;
       if (typeof seat.seatedAtElapsedSec !== "number") return true;
-      const disconnectedAt = prevDisconnected[seat.playerId];
-      if (disconnectedAt !== undefined) {
-        if (ctx.elapsedSeconds - disconnectedAt > disconnectGraceSecPrev) return true;
-        continue;
+      if (serverTimeMs !== undefined && typeof seat.betDeadlineMs !== "number") return true;
+      if (
+        isBettingSeatExpired(
+          prevState,
+          target,
+          seat,
+          ctx.elapsedSeconds,
+          serverTimeMs,
+          disconnectGraceSecPrev
+        )
+      ) {
+        return true;
       }
-      if (ctx.elapsedSeconds - seat.seatedAtElapsedSec > target.actionTimeLimitSec + 2) return true;
     }
     return false;
   };
 
   if (checkDealerTurnReady(prevState)) return false;
-  if (checkActiveTurnTimedOut(prevState)) return false;
-  if (checkBettingSeatTimedOut(prevState)) return false;
+  if (checkActiveTurnReadyOrExpired(prevState)) return false;
+  if (checkBettingSeatNeedsWork(prevState)) return false;
 
   const nowMs = Math.max(1000, Math.round(ctx.elapsedSeconds * 1000));
   let extraHasOpenSeat = false;
   for (const ct of Object.values(prevState.customTables || {})) {
     if (!ct || ct.status === "closed") continue;
     if (checkDealerTurnReady(ct)) return false;
-    if (checkActiveTurnTimedOut(ct)) return false;
-    if (checkBettingSeatTimedOut(ct)) return false;
+    if (checkActiveTurnReadyOrExpired(ct)) return false;
+    if (checkBettingSeatNeedsWork(ct)) return false;
     if (ct.houseId === "system") {
       if (ct.seats.some((s) => !s.playerId)) extraHasOpenSeat = true;
       continue;
@@ -119,83 +208,62 @@ export function canFastPathIdleTick(
   return true;
 }
 
-export function processRoomTickTimeoutsAndBots(
+/**
+ * MUST run BEFORE evaluating `ctx.inputs` so any expired human turn, unready betting seat,
+ * or expired disconnect grace closes and invalidates its actionGuard before late actions run.
+ */
+export function processPreInputTimeoutsAndExpirations(
   state: RoyalBlackjackRoomState,
   elapsedSeconds: number,
+  serverTimeMs: number | undefined,
   disconnectGraceSec: number,
   lagGraceSec: number,
   broadcasts: unknown[]
 ): void {
+  if (serverTimeMs !== undefined) {
+    if (!state.disconnectedAtServerTimeMs) state.disconnectedAtServerTimeMs = {};
+    for (const pid of Object.keys(state.disconnectedAtElapsedSec || {})) {
+      if (typeof state.disconnectedAtServerTimeMs[pid] !== "number") {
+        state.disconnectedAtServerTimeMs[pid] = serverTimeMs;
+      }
+    }
+  }
+
   const allTargets: TableExecutionTarget[] = [
     state,
-    ...Object.values(state.customTables!).filter((ct) => ct.status !== "closed"),
+    ...Object.values(state.customTables || {}).filter((ct) => ct && ct.status !== "closed"),
   ];
-  for (const target of allTargets) {
-    if (target.phase === "dealer_turn" && target.holdem) {
-      const nextRunoutAt = target.holdem.nextRunoutAtElapsedSec ?? 0;
-      if (elapsedSeconds >= nextRunoutAt) {
-        stepHoldemRunoutOrSettle(state, target, elapsedSeconds, broadcasts);
-      }
-      continue;
-    }
 
+  for (const target of allTargets) {
     let safetyGuard = 0;
     while (target.phase === "playing" && safetyGuard < target.seats.length + 2) {
       safetyGuard++;
       const activeSeat = target.seats[target.currentTurnSeatIndex];
       if (!activeSeat || !activeSeat.hand || activeSeat.hand.status !== "playing") break;
       const activePid = activeSeat.playerId;
-      if (!activePid) break;
+      if (!activePid || activePid.startsWith("bot_")) break;
 
-      if (activePid.startsWith("bot_")) {
-        const botReadyAt = Math.max(
-          target.phaseStartElapsedSec + 1.65,
-          target.holdem?.dealReadyAtElapsedSec ?? 0
+      if (serverTimeMs !== undefined && typeof target.turnDeadlineMs !== "number") {
+        const remainingSec = Math.max(
+          0,
+          target.actionTimeLimitSec + lagGraceSec - Math.max(0, elapsedSeconds - target.phaseStartElapsedSec)
         );
-        if (elapsedSeconds < botReadyAt) break;
-        const holdem = target.holdem;
-        if (!holdem) break;
-        const botRng = restoreTargetRng(target, resolveStateRootSeed(state));
-        const roll = botRng.nextBounded(10000) / 10000;
-        target.rngState = botRng.getState();
-        const toCall = Math.max(0, holdem.currentBet - (activeSeat.hand.streetBet || 0));
-        const decision = decideHoldemBotAction({
-          holeCards: activeSeat.hand.cards || [],
-          communityCards: holdem.communityCards || [],
-          street: holdem.street,
-          toCall,
-          currentBet: holdem.currentBet,
-          minRaise: holdem.minRaise,
-          pot: holdem.pot,
-          botStack: Math.max(0, Math.floor(target.balances[activePid] || 0)),
-          bigBlind: holdem.bigBlind,
-          roll,
-        });
-        applyHoldemPlayerAction(
+        target.turnDeadlineMs = serverTimeMs + Math.round(remainingSec * 1000);
+      }
+
+      if (
+        !isHumanTurnExpired(
           state,
           target,
-          activeSeat.seatIndex,
           activePid,
-          decision.type,
-          decision.amount,
-          broadcasts
-        );
+          elapsedSeconds,
+          serverTimeMs,
+          disconnectGraceSec,
+          lagGraceSec
+        )
+      ) {
         break;
       }
-
-      const disconnectedAt = state.disconnectedAtElapsedSec![activePid];
-      const turnElapsed = elapsedSeconds - target.phaseStartElapsedSec;
-      const alreadyEvicted = !state.players.includes(activePid) && disconnectedAt === undefined;
-
-      let shouldProcessTimeout = false;
-      if (alreadyEvicted) shouldProcessTimeout = true;
-      else if (disconnectedAt !== undefined) {
-        if (elapsedSeconds - disconnectedAt > disconnectGraceSec) shouldProcessTimeout = true;
-      } else if (turnElapsed > target.actionTimeLimitSec + lagGraceSec) {
-        shouldProcessTimeout = true;
-      }
-
-      if (!shouldProcessTimeout) break;
 
       const toCallTimeout = Math.max(
         0,
@@ -218,42 +286,48 @@ export function processRoomTickTimeoutsAndBots(
         if (!seat.playerId || seat.playerId.startsWith("bot_") || seat.isReady) continue;
         if (typeof seat.seatedAtElapsedSec !== "number") {
           seat.seatedAtElapsedSec = elapsedSeconds;
+        }
+        if (serverTimeMs !== undefined && typeof seat.betDeadlineMs !== "number") {
+          const remainingSec = Math.max(
+            0,
+            target.actionTimeLimitSec + 2 - Math.max(0, elapsedSeconds - seat.seatedAtElapsedSec)
+          );
+          seat.betDeadlineMs = serverTimeMs + Math.round(remainingSec * 1000);
+        }
+        if (
+          !isBettingSeatExpired(state, target, seat, elapsedSeconds, serverTimeMs, disconnectGraceSec)
+        ) {
           continue;
         }
-        const disconnectedAt = state.disconnectedAtElapsedSec![seat.playerId];
-        if (disconnectedAt !== undefined && elapsedSeconds - disconnectedAt <= disconnectGraceSec) {
-          continue;
-        }
-        if (elapsedSeconds - seat.seatedAtElapsedSec > target.actionTimeLimitSec + 2) {
-          const evictedPid = seat.playerId;
-          if (seat.hand && seat.hand.bet > 0) {
-            const refund =
-              seat.hand.bet +
-              (seat.hand.sideBets?.pair || 0) +
-              (seat.hand.sideBets?.twentyOnePlusThree || 0);
-            target.balances[evictedPid] = (target.balances[evictedPid] || 0) + refund;
-            if (isSubTable(target) && target.houseId !== "system" && target.mode === "regular") {
-              target.liquidity = Math.max(0, target.liquidity - refund);
-            }
-            if (!isPrivateBankrollRegularTable(target)) {
-              syncPlayerRegularBalanceAcrossTables(state, evictedPid, target.balances[evictedPid]);
-            }
+        const evictedPid = seat.playerId;
+        if (seat.hand && seat.hand.bet > 0) {
+          const refund =
+            seat.hand.bet +
+            (seat.hand.sideBets?.pair || 0) +
+            (seat.hand.sideBets?.twentyOnePlusThree || 0);
+          target.balances[evictedPid] = (target.balances[evictedPid] || 0) + refund;
+          if (isSubTable(target) && target.houseId !== "system" && target.mode === "regular") {
+            target.liquidity = Math.max(0, target.liquidity - refund);
           }
-          seat.playerId = null;
-          seat.isReady = false;
-          seat.hand = null;
-          delete seat.seatedAtElapsedSec;
-          if (isSubTable(target) && isPrivateBankrollRegularTable(target)) {
-            settleAndCashOutPrivatePlayer(state, target, evictedPid, "timeout");
+          if (!isPrivateBankrollRegularTable(target)) {
+            syncPlayerRegularBalanceAcrossTables(state, evictedPid, target.balances[evictedPid]);
           }
-          removedUnreadySeat = true;
-          broadcasts.push({
-            type: "seat:bet_timeout",
-            tableId: getTargetTableId(target),
-            seatIndex: seat.seatIndex,
-            playerId: evictedPid,
-          });
         }
+        seat.playerId = null;
+        seat.isReady = false;
+        seat.hand = null;
+        delete seat.seatedAtElapsedSec;
+        delete seat.betDeadlineMs;
+        if (isSubTable(target) && isPrivateBankrollRegularTable(target)) {
+          settleAndCashOutPrivatePlayer(state, target, evictedPid, "timeout");
+        }
+        removedUnreadySeat = true;
+        broadcasts.push({
+          type: "seat:bet_timeout",
+          tableId: getTargetTableId(target),
+          seatIndex: seat.seatIndex,
+          playerId: evictedPid,
+        });
       }
       if (removedUnreadySeat) {
         const seatedAfter = target.seats.filter((s) => s.playerId !== null);
@@ -263,23 +337,96 @@ export function processRoomTickTimeoutsAndBots(
       }
     }
   }
+
+  processExpiredDisconnectedPlayers(state, elapsedSeconds, serverTimeMs, disconnectGraceSec, broadcasts);
+}
+
+/**
+ * Runs AFTER `ctx.inputs` so bots and dealer runout cards advance smoothly on the same tick.
+ */
+export function processPostInputBotsAndRunouts(
+  state: RoyalBlackjackRoomState,
+  elapsedSeconds: number,
+  broadcasts: unknown[]
+): void {
+  const allTargets: TableExecutionTarget[] = [
+    state,
+    ...Object.values(state.customTables || {}).filter((ct) => ct && ct.status !== "closed"),
+  ];
+  for (const target of allTargets) {
+    if (target.phase === "dealer_turn" && target.holdem) {
+      const nextRunoutAt = target.holdem.nextRunoutAtElapsedSec ?? 0;
+      if (elapsedSeconds >= nextRunoutAt) {
+        stepHoldemRunoutOrSettle(state, target, elapsedSeconds, broadcasts);
+      }
+      continue;
+    }
+
+    if (target.phase !== "playing") continue;
+    const activeSeat = target.seats[target.currentTurnSeatIndex];
+    if (!activeSeat || !activeSeat.hand || activeSeat.hand.status !== "playing") continue;
+    const activePid = activeSeat.playerId;
+    if (!activePid || !activePid.startsWith("bot_")) continue;
+
+    const botReadyAt = Math.max(
+      target.phaseStartElapsedSec + 1.65,
+      target.holdem?.dealReadyAtElapsedSec ?? 0
+    );
+    if (elapsedSeconds < botReadyAt) continue;
+    const holdem = target.holdem;
+    if (!holdem) continue;
+
+    const botRng = restoreTargetRng(target, resolveStateRootSeed(state));
+    const roll = botRng.nextBounded(10000) / 10000;
+    target.rngState = botRng.getState();
+    const toCall = Math.max(0, holdem.currentBet - (activeSeat.hand.streetBet || 0));
+    const decision = decideHoldemBotAction({
+      holeCards: activeSeat.hand.cards || [],
+      communityCards: holdem.communityCards || [],
+      street: holdem.street,
+      toCall,
+      currentBet: holdem.currentBet,
+      minRaise: holdem.minRaise,
+      pot: holdem.pot,
+      botStack: Math.max(0, Math.floor(target.balances[activePid] || 0)),
+      bigBlind: holdem.bigBlind,
+      roll,
+    });
+    applyHoldemPlayerAction(
+      state,
+      target,
+      activeSeat.seatIndex,
+      activePid,
+      decision.type,
+      decision.amount,
+      broadcasts
+    );
+  }
 }
 
 export function processExpiredDisconnectedPlayers(
   state: RoyalBlackjackRoomState,
   elapsedSeconds: number,
+  serverTimeMs: number | undefined,
   disconnectGraceSec: number,
   broadcasts: unknown[]
 ): void {
   const expiredDisconnectedPlayers: string[] = [];
-  for (const [pid, disconnectedAt] of Object.entries(state.disconnectedAtElapsedSec!)) {
-    if (elapsedSeconds - disconnectedAt > disconnectGraceSec) {
+  for (const [pid, disconnectedAt] of Object.entries(state.disconnectedAtElapsedSec || {})) {
+    const discMs = state.disconnectedAtServerTimeMs?.[pid];
+    const expiredByElapsed = elapsedSeconds - disconnectedAt > disconnectGraceSec;
+    const expiredByWall =
+      serverTimeMs !== undefined &&
+      typeof discMs === "number" &&
+      serverTimeMs - discMs > disconnectGraceSec * 1000;
+    if (expiredByElapsed || expiredByWall) {
       expiredDisconnectedPlayers.push(pid);
     }
   }
 
   for (const pid of expiredDisconnectedPlayers) {
     delete state.disconnectedAtElapsedSec![pid];
+    if (state.disconnectedAtServerTimeMs) delete state.disconnectedAtServerTimeMs[pid];
     state.players = state.players.filter((p) => p !== pid);
 
     if (state.mode !== "tournament") {
@@ -299,6 +446,7 @@ export function processExpiredDisconnectedPlayers(
           seat.isReady = false;
           seat.hand = null;
           delete seat.seatedAtElapsedSec;
+          delete seat.betDeadlineMs;
         }
       }
     }
@@ -324,6 +472,7 @@ export function processExpiredDisconnectedPlayers(
               seat.isReady = false;
               seat.hand = null;
               delete seat.seatedAtElapsedSec;
+              delete seat.betDeadlineMs;
             }
           }
           if (isPriv) {

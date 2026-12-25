@@ -200,7 +200,12 @@ export function extendActiveTurnGraceForPlayer(
       if (target.phaseStartElapsedSec < minStartForFullGrace) {
         target.phaseStartElapsedSec = minStartForFullGrace;
       }
-      void lagGraceSec;
+      if (typeof state.lastServerTimeMs === "number" && state.lastServerTimeMs > 0) {
+        const minDeadline = state.lastServerTimeMs + Math.round(lagGraceSec * 1000);
+        if (typeof target.turnDeadlineMs !== "number" || target.turnDeadlineMs < minDeadline) {
+          target.turnDeadlineMs = minDeadline;
+        }
+      }
     }
   }
 }

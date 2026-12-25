@@ -15,6 +15,7 @@ import { runDealerAndSettle } from "./holdemSettle";
 import { walletBlockReason } from "./walletAndPrivate";
 import {
   DEFAULT_GAME_COINS,
+  DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC,
   getTargetTableId,
   isPrivateBankrollRegularTable,
   isSubTable,
@@ -22,6 +23,23 @@ import {
   type RoyalBlackjackRoomState,
   type TableExecutionTarget,
 } from "./types";
+
+function assignTargetTurnDeadline(
+  rootState: RoyalBlackjackRoomState,
+  target: TableExecutionTarget
+): void {
+  target.phaseStartElapsedSec = rootState.elapsedSeconds;
+  if (typeof rootState.lastServerTimeMs === "number" && rootState.lastServerTimeMs > 0) {
+    const lagGraceSec =
+      typeof rootState.lagGraceSec === "number"
+        ? rootState.lagGraceSec
+        : DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
+    target.turnDeadlineMs =
+      rootState.lastServerTimeMs + Math.round((target.actionTimeLimitSec + lagGraceSec) * 1000);
+  } else {
+    delete target.turnDeadlineMs;
+  }
+}
 
 export function enterHoldemRunoutPhase(
   rootState: RoyalBlackjackRoomState,
@@ -39,6 +57,7 @@ export function enterHoldemRunoutPhase(
   target.phase = "dealer_turn";
   target.currentTurnSeatIndex = -1;
   target.phaseStartElapsedSec = rootState.elapsedSeconds;
+  delete target.turnDeadlineMs;
 
   holdem.currentBet = 0;
   holdem.minRaise = holdem.bigBlind;
@@ -203,6 +222,7 @@ export function dealInitialCards(
   }
 
   for (const seat of target.seats) {
+    delete seat.betDeadlineMs;
     if (!seat.playerId || !eligibleSeatIndices.includes(seat.seatIndex)) {
       seat.hand = null;
       seat.isReady = false;
@@ -322,7 +342,7 @@ export function dealInitialCards(
     } else {
       target.phase = "playing";
       target.currentTurnSeatIndex = firstPreFlopSeat;
-      target.phaseStartElapsedSec = rootState.elapsedSeconds;
+      assignTargetTurnDeadline(rootState, target);
       syncHoldemDealerHandMirror(target);
     }
   }
@@ -361,7 +381,7 @@ export function advanceTurnOrSettle(
   const nextSeat = findNextHoldemTurnSeat(target, target.currentTurnSeatIndex);
   if (nextSeat !== -1) {
     target.currentTurnSeatIndex = nextSeat;
-    target.phaseStartElapsedSec = rootState.elapsedSeconds;
+    assignTargetTurnDeadline(rootState, target);
     rebuildHoldemSidePots(target);
     syncHoldemDealerHandMirror(target);
     return;
@@ -427,7 +447,7 @@ export function advanceTurnOrSettle(
     );
   } else {
     target.currentTurnSeatIndex = firstPostFlopSeat;
-    target.phaseStartElapsedSec = rootState.elapsedSeconds;
+    assignTargetTurnDeadline(rootState, target);
     broadcasts.push({
       type: "holdem:street_advanced",
       tableId: getTargetTableId(target),

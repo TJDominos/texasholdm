@@ -97,22 +97,35 @@ export function buildJoinSeatActionGuard(
   if (!isSeatSittableNow(target, mappedSeatIndex, playerId)) return null;
   const tableId = sanitizeGuardSegment(getTargetTableId(target), 48);
   const mode = sanitizeGuardSegment(String(target.mode || "regular"), 16);
-  const token = `sit:v1:${tableId}:s${mappedSeatIndex}:m${mode}`;
+  const minBet = Math.max(0, Math.round(Number(target.minBet) || 0));
+  const token = `sit:v1:${tableId}:s${mappedSeatIndex}:m${mode}:mb${minBet}`;
   return isValidActionGuardFormat(token) ? token : null;
 }
 
 export function buildPlaceBetsActionGuard(
   target: TableExecutionTarget,
-  playerId: string
+  playerId: string,
+  rootState?: RoyalBlackjackRoomState
 ): string | null {
   if (!isTableOpenForActions(target)) return null;
   if (target.phase !== "betting" && target.phase !== "settled") return null;
   const seatIndices = getPlayerBaseSeatIndices(target, playerId);
   if (seatIndices.length === 0) return null;
+  const isPrivateSub =
+    isSubTable(target) &&
+    target.mode === "regular" &&
+    target.houseId !== "system" &&
+    Boolean(target.hasTableCode || target.tableCode);
+  const effectiveBal =
+    target.mode === "tournament" || isPrivateSub
+      ? target.balances?.[playerId]
+      : rootState?.walletCoins?.[playerId] ?? target.balances?.[playerId];
+  if (typeof effectiveBal === "number" && effectiveBal <= 0) return null;
   const tableId = sanitizeGuardSegment(getTargetTableId(target), 48);
   const round = Math.max(0, Math.trunc(Number(target.roundsPlayed) || 0));
   const phase = sanitizeGuardSegment(String(target.phase), 16);
-  const token = `deal:v1:${tableId}:r${round}:p${phase}:s${seatIndices.join(".")}`;
+  const minBet = Math.max(0, Math.round(Number(target.minBet) || 0));
+  const token = `deal:v1:${tableId}:r${round}:p${phase}:mb${minBet}:s${seatIndices.join(".")}`;
   return isValidActionGuardFormat(token) ? token : null;
 }
 
@@ -133,7 +146,8 @@ export function buildPublicTableActionGuards(
 
 export function buildPlayerTableActionGuards(
   target: TableExecutionTarget,
-  playerId: string
+  playerId: string,
+  rootState?: RoyalBlackjackRoomState
 ): TableActionGuards {
   const joinSeatBySeat: Record<string, string> = {};
   if (isTableOpenForActions(target) && isPhaseSittable(target)) {
@@ -145,7 +159,7 @@ export function buildPlayerTableActionGuards(
   }
   return {
     joinSeatBySeat,
-    placeBets: buildPlaceBetsActionGuard(target, playerId),
+    placeBets: buildPlaceBetsActionGuard(target, playerId, rootState),
   };
 }
 
@@ -154,12 +168,12 @@ export function buildPlayerRoomActionGuards(
   playerId: string
 ): Record<string, TableActionGuards> {
   const byTable: Record<string, TableActionGuards> = {
-    table_1: buildPlayerTableActionGuards(state, playerId),
+    table_1: buildPlayerTableActionGuards(state, playerId, state),
   };
   if (state.customTables) {
     for (const [tid, ct] of Object.entries(state.customTables)) {
       if (!ct || ct.status === "closed") continue;
-      byTable[tid] = buildPlayerTableActionGuards(ct, playerId);
+      byTable[tid] = buildPlayerTableActionGuards(ct, playerId, state);
     }
   }
   return byTable;

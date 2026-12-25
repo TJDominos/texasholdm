@@ -108,22 +108,32 @@ export function validateGameManifest(manifest: unknown): asserts manifest is Gam
     }
     validateJsonValue(schema);
   }
-  if (Object.hasOwn(manifest, "guardedHumanActions")) {
-    if (!Array.isArray(manifest.guardedHumanActions)) {
+  if (Object.hasOwn(manifest, "guardedHumanActionsVersion") || Object.hasOwn(manifest, "guardedHumanActions")) {
+    const hasVersion = Object.hasOwn(manifest, "guardedHumanActionsVersion");
+    if (hasVersion && manifest.guardedHumanActionsVersion !== 2) {
       throw new SdkProtocolError(
         "INVALID_MANIFEST",
-        "guardedHumanActions must be an array of non-empty strings.",
+        "guardedHumanActionsVersion must be 2 when provided.",
       );
     }
-    const seen = new Set<string>();
-    for (const actionName of manifest.guardedHumanActions) {
-      if (!isNonEmptyString(actionName) || seen.has(actionName)) {
-        throw new SdkProtocolError(
-          "INVALID_MANIFEST",
-          "guardedHumanActions must contain unique, non-empty action names.",
-        );
-      }
-      seen.add(actionName);
+    const actions = manifest.guardedHumanActions;
+    if (
+      !Array.isArray(actions) ||
+      actions.length < 1 ||
+      actions.length > 64 ||
+      !actions.every(
+        (name) =>
+          typeof name === "string" &&
+          name.length > 0 &&
+          name.length <= 64 &&
+          !/[^a-z0-9_]/.test(name),
+      ) ||
+      new Set(actions).size !== actions.length
+    ) {
+      throw new SdkProtocolError(
+        "INVALID_MANIFEST",
+        "guardedHumanActions must contain 1 to 64 unique non-empty action names.",
+      );
     }
   }
   if (Object.hasOwn(manifest, "resultDefinition")) {
@@ -274,17 +284,26 @@ export function normalizeTickContext(ctx: unknown): TickContext {
     }
     const hasActionId = Object.hasOwn(normalized, "actionId");
     const hasActionSchemaId = Object.hasOwn(normalized, "actionSchemaId");
-    if (hasActionId !== hasActionSchemaId) {
-      throw new Error("input.actionId and input.actionSchemaId must be supplied together.");
+    if (hasActionSchemaId && !hasActionId) {
+      throw new Error("input.actionSchemaId requires input.actionId.");
     }
     if (
       hasActionId &&
-      (!isValidProtocolKey(normalized.actionId) || !isValidActionSchemaId(normalized.actionSchemaId))
+      (!isValidProtocolKey(normalized.actionId) ||
+        (hasActionSchemaId && !isValidActionSchemaId(normalized.actionSchemaId)))
     ) {
       throw new Error("input action identifiers are invalid.");
     }
     return normalized;
   });
+  let serverTimeMs: number | undefined;
+  if (Object.hasOwn(ctx, "serverTimeMs")) {
+    const ts = ctx.serverTimeMs;
+    if (typeof ts !== "number" || !Number.isSafeInteger(ts) || ts <= 0) {
+      throw new SdkProtocolError("INVALID_ACTION", "serverTimeMs must be a positive safe integer.");
+    }
+    serverTimeMs = ts;
+  }
   const normalizedContext = {
     tick: ctx.tick,
     inputs,
@@ -296,6 +315,7 @@ export function normalizeTickContext(ctx: unknown): TickContext {
         }
       : {}),
     elapsedSeconds: ctx.elapsedSeconds,
+    ...(serverTimeMs === undefined ? {} : { serverTimeMs }),
   };
   validateTickContextShape(normalizedContext);
   return normalizedContext;
@@ -324,11 +344,16 @@ function validateTickContextShape(ctx: unknown): asserts ctx is TickContext {
       && (!isSafeInteger(input.timestamp) || input.timestamp < 0)) {
       throw new Error("input.timestamp must be a non-negative safe integer.");
     }
-    if (Object.hasOwn(input, "actionId") !== Object.hasOwn(input, "actionSchemaId")) {
-      throw new Error("input.actionId and input.actionSchemaId must be supplied together.");
+    const hasActionId = Object.hasOwn(input, "actionId");
+    const hasActionSchemaId = Object.hasOwn(input, "actionSchemaId");
+    if (hasActionSchemaId && !hasActionId) {
+      throw new Error("input.actionSchemaId requires input.actionId.");
     }
-    if (Object.hasOwn(input, "actionId")
-      && (!isValidProtocolKey(input.actionId) || !isValidActionSchemaId(input.actionSchemaId))) {
+    if (
+      hasActionId &&
+      (!isValidProtocolKey(input.actionId) ||
+        (hasActionSchemaId && !isValidActionSchemaId(input.actionSchemaId)))
+    ) {
       throw new Error("input action identifiers are invalid.");
     }
   }

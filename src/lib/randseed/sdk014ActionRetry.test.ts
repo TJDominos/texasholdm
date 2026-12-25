@@ -66,7 +66,7 @@ function createHarness(
 }
 
 test("SDK 0.14.0 stale_tick 409 retries up to TWICE (3 total attempts) with fresh send-instant guards", async () => {
-  const expectedGuard = "sit:v1:table_1:s1:mregular";
+  const expectedGuard = "sit:v1:table_1:s1:mregular:mb0";
   const makeState = () => ({
     mode: "regular",
     phase: "playing",
@@ -157,8 +157,8 @@ test("SDK 0.14.0 regenerates a NEW actionGuard on stale_tick when settled flips 
   assert.equal(res.ok, true);
   assert.equal(harness.getAttempts(), 2);
   assert.deepEqual(seenGuards, [
-    "deal:v1:table_1:r2:psettled:s0",
-    "deal:v1:table_1:r2:pbetting:s0",
+    "deal:v1:table_1:r2:psettled:mb0:s0",
+    "deal:v1:table_1:r2:pbetting:mb0:s0",
   ]);
 });
 
@@ -226,7 +226,7 @@ test("SDK 0.14.0 stale_tick 409 aborts immediately when seat is taken, phase sta
   const turnHarness = createHarness(makeSnapshot(40, turnState1), async (data, _attempt, setSnap) => {
     assert.equal(
       (data as Record<string, unknown>).actionGuard,
-      "turn:v1:table_1:r4:stflop:s0:b20:a1"
+      "turn:v1:table_1:r4:h0:stflop:s0:b20:p0:mr0:sb0:a1"
     );
     setSnap(makeSnapshot(41, turnState2));
     throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
@@ -405,4 +405,73 @@ test("orphaned pending account action from a previous room clears once the new r
   assert.equal(res.ok, true);
   assert.equal(newRoom.getAttempts(), 1);
 });
+
+test("stale_tick waits across 2Hz tick cadence (>250ms) and aborts if stakes or pot changed", async () => {
+  const stateA = {
+    mode: "regular",
+    phase: "betting",
+    roundsPlayed: 1,
+    minBet: 10,
+    seats: [{ playerId: "p_human" }],
+    self: { playerId: "p_human", privateState: { playerId: "p_human", walletCoins: 500 } },
+  };
+  const delayedHarness = createHarness(makeSnapshot(100, stateA), async (_data, attempt, setSnap, actionId) => {
+    if (attempt === 1) {
+      setTimeout(() => setSnap(makeSnapshot(101, stateA)), 320);
+      throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+    }
+    return { actionId, playerId: "p_human", expectedTick: 101, committedTick: 102, status: "applied" };
+  });
+  const okRes = await executeConfirmedRoomAction(delayedHarness.ctx, {
+    action: "place_bets",
+    tableId: "table_1",
+    seatIndices: [0],
+    amount: 10,
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(delayedHarness.getAttempts(), 2);
+
+  // Stakes (minBet) changed on newer snapshot -> abort retry immediately
+  const stakesChanged = { ...stateA, minBet: 50 };
+  const stakesHarness = createHarness(makeSnapshot(110, stateA), async (_data, _attempt, setSnap) => {
+    setSnap(makeSnapshot(111, stakesChanged));
+    throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+  });
+  const stakesRes = await executeConfirmedRoomAction(stakesHarness.ctx, {
+    action: "place_bets",
+    tableId: "table_1",
+    seatIndices: [0],
+    amount: 10,
+  });
+  assert.equal(stakesRes.ok, false);
+  assert.equal(stakesRes.code, "ACTION_PRECONDITION_FAILED");
+  assert.equal(stakesHarness.getAttempts(), 1);
+
+  // Pot changed on newer snapshot during turn -> abort retry immediately
+  const turnPot1 = {
+    mode: "regular",
+    phase: "playing",
+    roundsPlayed: 4,
+    currentTurnSeatIndex: 0,
+    seats: [{ playerId: "p_human", hand: { status: "playing" } }],
+    holdem: { handId: 4, street: "flop", currentBet: 20, pot: 40, minRaise: 20, streetBets: [10], actedThisStreet: [1] },
+  };
+  const turnPot2 = {
+    ...turnPot1,
+    holdem: { ...turnPot1.holdem, pot: 120 },
+  };
+  const potHarness = createHarness(makeSnapshot(120, turnPot1), async (_data, _attempt, setSnap) => {
+    setSnap(makeSnapshot(121, turnPot2));
+    throw new RoomClientError("ROOM_CONFLICT", "Stale tick", 409, undefined, undefined, "stale_tick");
+  });
+  const potRes = await executeConfirmedRoomAction(potHarness.ctx, {
+    action: "call",
+    tableId: "table_1",
+    seatIndex: 0,
+  });
+  assert.equal(potRes.ok, false);
+  assert.equal(potRes.code, "ACTION_PRECONDITION_FAILED");
+  assert.equal(potHarness.getAttempts(), 1);
+});
+
 

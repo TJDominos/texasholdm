@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { royalBlackjackGameServer } from "./roomServer";
 import { validateGameManifest } from "../serverSdk/validators";
+import { validateGameManifest as validateSdkGameManifest } from "@randseed/server-sdk";
 import {
   ACTION_GUARD_PATTERN,
   ACTION_PRECONDITION_FAILED_CODE,
@@ -68,8 +69,9 @@ function assertCoreTableUnchanged(
   }
 }
 
-test("manifest declares ALL human actions in guardedHumanActions and passes validator", async () => {
+test("manifest declares ALL human actions in guardedHumanActions with Guard V2 and passes validators", async () => {
   const manifest = await royalBlackjackGameServer.manifest();
+  assert.equal(manifest.guardedHumanActionsVersion, 2);
   assert.deepEqual(manifest.guardedHumanActions, [...ALL_GUARDED_HUMAN_ACTIONS]);
   assert.ok(manifest.guardedHumanActions?.includes("join_seat"));
   assert.ok(manifest.guardedHumanActions?.includes("place_bets"));
@@ -77,6 +79,11 @@ test("manifest declares ALL human actions in guardedHumanActions and passes vali
   assert.ok(manifest.guardedHumanActions?.includes("buy_coins"));
   assert.ok(manifest.guardedHumanActions?.includes("leave_seat"));
   assert.doesNotThrow(() => validateGameManifest(manifest));
+  assert.doesNotThrow(() => validateSdkGameManifest(manifest));
+  assert.throws(
+    () => validateGameManifest({ ...manifest, guardedHumanActionsVersion: 1 as any }),
+    /guardedHumanActionsVersion/i
+  );
   assert.throws(
     () => validateGameManifest({ ...manifest, guardedHumanActions: ["join_seat", "join_seat"] }),
     /unique/i

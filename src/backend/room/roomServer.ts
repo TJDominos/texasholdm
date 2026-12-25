@@ -33,8 +33,8 @@ import { applyAuthoritativePlayerInput } from "./seatAndPlayActions";
 import { reconcileOnlineRoomTables } from "./tableAdminActions";
 import {
   canFastPathIdleTick,
-  processExpiredDisconnectedPlayers,
-  processRoomTickTimeoutsAndBots,
+  processPostInputBotsAndRunouts,
+  processPreInputTimeoutsAndExpirations,
 } from "./tickLoop";
 import {
   buildCachedRoomPlayerViews,
@@ -115,6 +115,7 @@ export const royalBlackjackGameServer: GameServer<
       playerViewMode: "private",
       playerViewSchemaVersion: 1,
       activeRosterVersion: 1,
+      guardedHumanActionsVersion: 2,
       guardedHumanActions: [...ALL_GUARDED_HUMAN_ACTIONS],
       resultDefinition: ROYAL_BLACKJACK_RESULT_DEFINITION,
       optionsSchema: {
@@ -183,12 +184,15 @@ export const royalBlackjackGameServer: GameServer<
     }
 
     const state: RoyalBlackjackRoomState = structuredClone(prevState);
+    const serverTimeMs = isAuthoritativeEpochMs(ctx.serverTimeMs) ? ctx.serverTimeMs : undefined;
     state.elapsedSeconds = ctx.elapsedSeconds;
+    if (serverTimeMs !== undefined) state.lastServerTimeMs = serverTimeMs;
     if (!state.playerNames) state.playerNames = {};
     if (!state.playerAvatars) state.playerAvatars = {};
     if (!state.customTables) state.customTables = {};
     if (!state.unlockedTablesByPlayer) state.unlockedTablesByPlayer = {};
     if (!state.disconnectedAtElapsedSec) state.disconnectedAtElapsedSec = {};
+    if (!state.disconnectedAtServerTimeMs) state.disconnectedAtServerTimeMs = {};
     if (!state.recentClientActionOutcomes) state.recentClientActionOutcomes = {};
     if (!Array.isArray(state.ownerPlayerIds)) state.ownerPlayerIds = resolveConfiguredOwnerPlayerIds();
     if (typeof state.disconnectGraceSec !== "number") state.disconnectGraceSec = DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
@@ -203,6 +207,16 @@ export const royalBlackjackGameServer: GameServer<
     }
 
     for (const cmd of ctx.commands ?? []) applyHostCommand(state, cmd, broadcasts);
+
+    // Enforce authoritative turn/seat/disconnect expirations BEFORE evaluating queued inputs.
+    processPreInputTimeoutsAndExpirations(
+      state,
+      ctx.elapsedSeconds,
+      serverTimeMs,
+      state.disconnectGraceSec,
+      state.lagGraceSec,
+      broadcasts
+    );
 
     for (const input of ctx.inputs) {
       const rawData =
@@ -220,9 +234,7 @@ export const royalBlackjackGameServer: GameServer<
         typeof input.actionSchemaId === "string" && input.actionSchemaId.trim().length > 0;
       const effectiveTimeMs = isAuthoritativeEpochMs(input.timestamp)
         ? input.timestamp
-        : isAuthoritativeEpochMs(ctx.serverTimeMs)
-        ? ctx.serverTimeMs
-        : undefined;
+        : serverTimeMs;
       const outcome = duplicateOutcome
         ? { status: duplicateOutcome.status, code: duplicateOutcome.code }
         : applyAuthoritativePlayerInput(
@@ -242,8 +254,7 @@ export const royalBlackjackGameServer: GameServer<
       }
     }
 
-    processRoomTickTimeoutsAndBots(state, ctx.elapsedSeconds, state.disconnectGraceSec, state.lagGraceSec, broadcasts);
-    processExpiredDisconnectedPlayers(state, ctx.elapsedSeconds, state.disconnectGraceSec, broadcasts);
+    processPostInputBotsAndRunouts(state, ctx.elapsedSeconds, broadcasts);
     reconcileOnlineRoomTables(state);
 
     const resultUnits: GameResultEvent[] = [];
@@ -280,6 +291,9 @@ export const royalBlackjackGameServer: GameServer<
     const state: RoyalBlackjackRoomState = structuredClone(prevState);
     if (state.disconnectedAtElapsedSec?.[playerId] !== undefined) {
       delete state.disconnectedAtElapsedSec[playerId];
+    }
+    if (state.disconnectedAtServerTimeMs?.[playerId] !== undefined) {
+      delete state.disconnectedAtServerTimeMs[playerId];
     }
     extendActiveTurnGraceForPlayer(state, playerId);
     if (players !== undefined) {
@@ -324,12 +338,20 @@ export const royalBlackjackGameServer: GameServer<
   ): PlayerEventResult<RoyalBlackjackRoomState> {
     const state: RoyalBlackjackRoomState = structuredClone(prevState);
     if (!state.disconnectedAtElapsedSec) state.disconnectedAtElapsedSec = {};
+    if (!state.disconnectedAtServerTimeMs) state.disconnectedAtServerTimeMs = {};
     state.players =
       players !== undefined
         ? players.filter((p) => p !== playerId)
         : (state.players || []).filter((p) => p !== playerId);
     if (state.disconnectedAtElapsedSec[playerId] === undefined) {
       state.disconnectedAtElapsedSec[playerId] = state.elapsedSeconds;
+    }
+    if (
+      state.disconnectedAtServerTimeMs[playerId] === undefined &&
+      typeof state.lastServerTimeMs === "number" &&
+      state.lastServerTimeMs > 0
+    ) {
+      state.disconnectedAtServerTimeMs[playerId] = state.lastServerTimeMs;
     }
     if (!state.walletLedger) reconcileOnlineRoomTables(state);
     state.viewRev = (state.viewRev || 0) + 1;

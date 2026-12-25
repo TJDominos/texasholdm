@@ -59,6 +59,7 @@ export function applyAuthoritativePlayerInput(
 
   if (state.disconnectedAtElapsedSec![playerId] !== undefined) {
     delete state.disconnectedAtElapsedSec![playerId];
+    if (state.disconnectedAtServerTimeMs) delete state.disconnectedAtServerTimeMs[playerId];
     extendActiveTurnGraceForPlayer(state, playerId);
   }
   if (!state.players.includes(playerId)) {
@@ -172,6 +173,9 @@ export function applyAuthoritativePlayerInput(
       seat.isReady = false;
       seat.hand = null;
       seat.seatedAtElapsedSec = state.elapsedSeconds;
+      if (typeof state.lastServerTimeMs === "number" && state.lastServerTimeMs > 0) {
+        seat.betDeadlineMs = state.lastServerTimeMs + Math.round((target.actionTimeLimitSec + 2) * 1000);
+      }
     } else if (isSubTable(target) && isPrivateBankrollRegularTable(target)) {
       const hasActiveStack =
         typeof target.balances[playerId] === "number" && target.balances[playerId] > 0;
@@ -193,11 +197,17 @@ export function applyAuthoritativePlayerInput(
       seat.isReady = false;
       seat.hand = null;
       seat.seatedAtElapsedSec = state.elapsedSeconds;
+      if (typeof state.lastServerTimeMs === "number" && state.lastServerTimeMs > 0) {
+        seat.betDeadlineMs = state.lastServerTimeMs + Math.round((target.actionTimeLimitSec + 2) * 1000);
+      }
     } else {
       seat.playerId = playerId;
       seat.isReady = false;
       seat.hand = null;
       seat.seatedAtElapsedSec = state.elapsedSeconds;
+      if (typeof state.lastServerTimeMs === "number" && state.lastServerTimeMs > 0) {
+        seat.betDeadlineMs = state.lastServerTimeMs + Math.round((target.actionTimeLimitSec + 2) * 1000);
+      }
       if (typeof target.balances[playerId] !== "number") {
         target.balances[playerId] = state.walletCoins[playerId] ?? DEFAULT_GAME_COINS;
       }
@@ -267,6 +277,7 @@ export function applyAuthoritativePlayerInput(
         seat.isReady = false;
         seat.hand = null;
         delete seat.seatedAtElapsedSec;
+        delete seat.betDeadlineMs;
         leftAny = true;
       }
     }
@@ -281,7 +292,9 @@ export function applyAuthoritativePlayerInput(
   }
 
   if (data.action === "place_bet" || data.action === "place_bets" || data.action === "start_game") {
-    if (target.phase === "playing") return { status: "applied" };
+    if (target.phase === "playing" || target.phase === "dealer_turn") {
+      return { status: "rejected", code: "INVALID_PHASE" };
+    }
     prepareNextBettingPhaseIfSettled(state, target);
     if (target.phase !== "betting") return { status: "rejected", code: "INVALID_PHASE" };
 

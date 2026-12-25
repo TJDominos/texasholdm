@@ -27,6 +27,7 @@ export interface GameManifest {
   /** Optional explicit v1 declaration; omitted means the room-host v1 default. */
   playerViewSchemaVersion?: 1;
   activeRosterVersion?: 1;
+  guardedHumanActionsVersion?: 2;
   guardedHumanActions?: string[];
   resultDefinition?: GameResultDefinition;
 }
