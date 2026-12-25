@@ -12,8 +12,6 @@ import {
   isRandseedRoomConnected,
   matchRandseedRoom,
   onRandseedRoomStatusChange,
-  sendRandseedRoomAction,
-  sendRandseedRoomActionConfirmed,
   type RoomPlayer,
   type RoomSnapshot,
 } from '../../lib/randseedRuntime';
@@ -36,6 +34,10 @@ import {
   type PrivateSessionSettlement,
   type User,
 } from './types';
+import {
+  buildRoomSnapshotSignature,
+  createWalletSyncCoordinator,
+} from './walletSyncHelper';
 
 type SetFn = (
   partial: Partial<GameStore> | ((state: GameStore) => Partial<GameStore>)
@@ -53,7 +55,7 @@ export interface RoomSyncController {
     isCreator?: boolean
   ) => Promise<void>;
   reconnectRoom: () => Promise<void>;
-  loadWallet: () => Promise<void>;
+  loadWallet: (manual?: boolean) => Promise<void>;
   syncStateFromServer: (pullRemote?: boolean) => Promise<void>;
 }
 
@@ -67,27 +69,7 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
   let archiveWarmupTimer: ReturnType<typeof setTimeout> | null = null;
   const seenSettledRoundIdsForArchive = new Set<string>();
   let lastAppliedRoomSnapshotSig = '';
-  let walletScope = '';
-
-  const loadWallet = async () => {
-    const scope = walletScope;
-    const { roomStatus, walletStatus, isWalletLoading, isMatchTransitioning } = get();
-    if (!scope || roomStatus !== 'connected' || walletStatus === 'ready' || isWalletLoading || isMatchTransitioning) return;
-    set({ isWalletLoading: true, walletLoadError: null });
-    let error: string | null = null;
-    try {
-      const result = await sendRandseedRoomActionConfirmed({ action: 'load_wallet' });
-      if (!result.ok) error = result.error || 'Could not load your wallet. Try again.';
-    } catch {
-      error = 'Could not load your wallet. Try again.';
-    }
-    if (scope === walletScope) {
-      set((state) => ({
-        isWalletLoading: false,
-        walletLoadError: state.walletStatus === 'ready' ? null : error,
-      }));
-    }
-  };
+  const walletSync = createWalletSyncCoordinator(set, get, () => latestOnlineRoomState);
 
   const applyOnlineRoomSnapshot = (
     rawRoomState: Record<string, any>,
@@ -141,16 +123,27 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
         roomState._privateState?.isGameOwner === true
     );
 
+    const isHostedWallet = roomState._privateState.walletStatus !== undefined;
+    const walletStatus: GameStore['walletStatus'] = roomState._privateState.walletStatus ?? 'ready';
+    const serverBalance = walletStatus === 'ready' ? roomState._privateState.walletCoins : 0;
+    const serverDailyClaimDay =
+      typeof roomState.lastDailyClaimDayByPlayer?.[resolvedId] === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(roomState.lastDailyClaimDayByPlayer[resolvedId])
+        ? (roomState.lastDailyClaimDayByPlayer[resolvedId] as string)
+        : null;
+
     const viewRev = Number(roomState.viewRev || 0);
     if (viewRev > 0 && get().roomStatus === 'connected' && current?.id === resolvedId) {
-      const rosterSig = Array.isArray(sdkPlayers)
-        ? sdkPlayers.map((rp) => `${rp.playerId}:${rp.displayName ?? ''}:${rp.avatarUrl ?? ''}:${rp.isGameCreator === true ? '1' : '0'}`).join(',')
-        : '';
-      const disconnectedSig = Array.isArray(roomState.disconnectedPlayerIds)
-        ? roomState.disconnectedPlayerIds.join(',')
-        : '';
-      const placeBetsGuardSig = typeof roomState.actionGuards?.placeBets === 'string' ? roomState.actionGuards.placeBets : '';
-      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${isMatchTransitioning ? '1' : '0'}:${placeBetsGuardSig}:${rosterSig}:${disconnectedSig}`;
+      const snapSig = buildRoomSnapshotSignature({
+        roomState,
+        resolvedId,
+        confirmedOwner,
+        isMatchTransitioning,
+        walletStatus,
+        serverBalance,
+        serverDailyClaimDay,
+        sdkPlayers,
+      });
       if (snapSig === lastAppliedRoomSnapshotSig) return;
       lastAppliedRoomSnapshotSig = snapSig;
     } else {
@@ -180,21 +173,12 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
     roomState.playerNames[resolvedId] = resolvedName;
     if (resolvedAvatar) roomState.playerAvatars[resolvedId] = resolvedAvatar;
 
-    const walletStatus: GameStore['walletStatus'] = roomState._privateState.walletStatus ?? 'ready';
-    // The private snapshot has a numeric wallet only after the hosted read succeeds.
-    const serverBalance = walletStatus === 'ready' ? roomState._privateState.walletCoins : 0;
     const scope = JSON.stringify([allocation.roomId, resolvedId, rawSnapshot.matchId]);
-    const newWalletScope = scope !== walletScope;
-    walletScope = scope;
+    const newWalletScope = walletSync.updateScope(scope, walletStatus);
 
     const durableLoaded = Boolean(roomState.durableWalletLoadedByPlayer?.[resolvedId]);
-    const allowLocalFallback = roomState._privateState.walletStatus === undefined && !isRandseedPlatformHosted();
+    const allowLocalFallback = !isHostedWallet && !isRandseedPlatformHosted();
     const persistedClientAcct = allowLocalFallback ? getClientPersistedAccount(resolvedId) : null;
-    const serverDailyClaimDay =
-      typeof roomState.lastDailyClaimDayByPlayer?.[resolvedId] === 'string' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(roomState.lastDailyClaimDayByPlayer[resolvedId])
-        ? (roomState.lastDailyClaimDayByPlayer[resolvedId] as string)
-        : null;
     const syncedUser: User = {
       id: resolvedId,
       name: resolvedName,
@@ -290,11 +274,14 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       roomStatus: 'connected',
       roomError: null,
       hasReceivedRoomSnapshot: true,
+      isHostedWallet,
       walletStatus,
-      ...(newWalletScope || walletStatus === 'ready' ? { walletLoadError: null, isWalletLoading: false } : {}),
+      ...(newWalletScope || walletStatus === 'ready'
+        ? { walletLoadError: null, walletLoadCode: null, isWalletLoading: false }
+        : {}),
       isMatchTransitioning,
     });
-    if (newWalletScope && walletStatus !== 'ready') void loadWallet();
+    walletSync.onSnapshotApplied(walletStatus, newWalletScope, isMatchTransitioning);
     invalidateRandseedAgentObservation();
 
     if (get().personalArchiveStatus === 'idle') {
@@ -345,16 +332,12 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
       syncedSelf?.name ||
       'Player';
     const syncedAvatar = syncedSelf?.avatar || fallbackAvatar;
-    void sendRandseedRoomAction({
-      action: 'sync_profile',
-      name: syncedName,
-      ...(syncedAvatar && syncedAvatar.length <= 4096 ? { avatar: syncedAvatar } : {}),
-    }).catch(() => false);
+    walletSync.queueProfileSync(syncedName, syncedAvatar);
   };
 
   return {
     getLatestRoomState: () => latestOnlineRoomState,
-    loadWallet,
+    loadWallet: walletSync.loadWallet,
 
     fetchGameOwnerStatus: async () => {
       if (ownerStatusInFlight) return ownerStatusInFlight;
@@ -408,6 +391,7 @@ export function createRoomSyncController(set: SetFn, get: GetFn): RoomSyncContro
           roomListenersRegistered = true;
           onRandseedRoomStatusChange((status, error) => {
             set({ roomStatus: status, roomError: error });
+            walletSync.onConnectionStatus(status);
           });
         }
         void initRandseedRuntime().catch(() => null);

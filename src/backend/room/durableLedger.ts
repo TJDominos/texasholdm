@@ -49,7 +49,14 @@ type Commit = { operationId: string };
 type CommitRecord = GameDataRecord<Commit> | null;
 
 const platform = new PlatformClient({
-  fetch: (input, init) => globalThis.fetch(input, { ...init, signal: AbortSignal.timeout(900) }),
+  fetch: (input, init) => {
+    const timeout = AbortSignal.timeout(2500);
+    const signal =
+      init?.signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([init.signal, timeout])
+        : timeout;
+    return globalThis.fetch(input, { ...init, signal });
+  },
 });
 
 export function createHostedRoomServer(
@@ -185,10 +192,14 @@ export function createHostedRoomServer(
         if (account.standing?.reservedByMatch === state.matchId) {
           throw new WalletFailure("WALLET_CHECKPOINT_REQUIRED");
         }
+        if (account.standing?.reservedByMatch) {
+          return { account, code: "WALLET_IN_USE" };
+        }
         return { account };
       } catch (error) {
         const code = walletCode(error);
-        console.warn("[Royal Hold'em wallet load]", code);
+        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        console.warn("[Royal Hold'em wallet load]", code, detail);
         return { code };
       }
     }

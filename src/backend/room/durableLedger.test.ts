@@ -413,3 +413,44 @@ test("Room and Agent views reveal only eligible hands at an actual showdown", as
   assert.equal(history.settlementUnit, undefined);
   assert.equal(history.seatResults.find((seat: any) => seat.seatIndex === foldedIndex).score, undefined);
 });
+
+test("load_wallet reports WALLET_IN_USE when reserved by another match and recovers on retry once released", async () => {
+  const data = new WalletData();
+  const server = createHostedRoomServer(data);
+  data.rows.set("playerStandings:" + alice, {
+    id: alice,
+    revision: 3,
+    deleted: false,
+    value: {
+      season: 1, netProfit: 400, handsPlayed: 8, handsWon: 4, blackjacks: 0,
+      walletCoins: 1400, updatedAtMs: 100, reservedByMatch: "other-match",
+    },
+  });
+
+  const pending = await createRoom(server, "retry-room", [alice]);
+  const blocked = await loadWallets(server, pending, 1, [alice]);
+  assert.deepEqual(blocked.actionResults, [
+    { actionId: "load-" + alice + "-1", status: "rejected", code: "WALLET_IN_USE" },
+  ]);
+  const blockedView = readRoomPlayerState(blocked.playerViews[alice] as Record<string, unknown>, alice, "retry-room");
+  assert.equal(blockedView?._privateState.walletStatus, "in_use");
+  assert.equal(blockedView?._privateState.walletCoins, null);
+
+  data.rows.set("playerStandings:" + alice, {
+    id: alice,
+    revision: 4,
+    deleted: false,
+    value: {
+      season: 1, netProfit: 450, handsPlayed: 9, handsWon: 5, blackjacks: 0,
+      walletCoins: 1450, updatedAtMs: 120, reservedByMatch: "",
+    },
+  });
+  const recovered = await loadWallets(server, blocked.state, 2, [alice]);
+  assert.deepEqual(recovered.actionResults, [
+    { actionId: "load-" + alice + "-2", status: "applied" },
+  ]);
+  const readyView = readRoomPlayerState(recovered.playerViews[alice] as Record<string, unknown>, alice, "retry-room");
+  assert.equal(readyView?._privateState.walletStatus, "ready");
+  assert.equal(readyView?._privateState.walletCoins, 1450);
+});
+

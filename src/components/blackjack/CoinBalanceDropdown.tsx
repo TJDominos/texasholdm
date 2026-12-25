@@ -1,9 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Plus, Check, Loader2, Gift, Clock } from 'lucide-react';
+import { ChevronDown, Plus, Check, Loader2, Gift, Clock, Lock, RefreshCw } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
 import { useGameStore } from '@/store/gameStore';
-import { isRandseedPlatformHosted } from '@/lib/randseedRuntime';
 import { soundManager } from '@/lib/sounds';
 import { cn } from '@/lib/utils';
 
@@ -51,7 +50,19 @@ export function CoinBalanceDropdown({
   allowFreeRefill = true,
   className,
 }: CoinBalanceDropdownProps) {
-  const { currentUser, refillGameCoins, lastDailyClaimDay, walletStatus } = useGameStore();
+  const {
+    currentUser,
+    refillGameCoins,
+    lastDailyClaimDay,
+    isHostedWallet,
+    walletStatus,
+    isWalletLoading,
+    walletLoadError,
+    roomStatus,
+    isMatchTransitioning,
+    isActionPending,
+    loadWallet,
+  } = useGameStore();
   const [open, setOpen] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
   const [recentNotice, setRecentNotice] = useState<string | null>(null);
@@ -60,9 +71,10 @@ export function CoinBalanceDropdown({
   const [resetCountdown, setResetCountdown] = useState<string>(() => getCountdownToMidnight());
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const canClaimDaily = allowFreeRefill && !isRandseedPlatformHosted();
+  const canClaimDaily = allowFreeRefill && !isHostedWallet;
   const walletBalance = Math.floor(currentUser?.balance ?? displayBalance);
-  const hasClaimedToday = Boolean(lastDailyClaimDay && lastDailyClaimDay === todayKey);
+  const hasClaimedToday = Boolean(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
+  const isRoomReady = roomStatus === 'connected' && !isMatchTransitioning;
 
   useEffect(() => {
     if (!open || !canClaimDaily) return;
@@ -104,7 +116,7 @@ export function CoinBalanceDropdown({
   }, [recentNotice]);
 
   const handleDailyClaim = async () => {
-    if (!canClaimDaily || isClaiming || hasClaimedToday) return;
+    if (!canClaimDaily || isClaiming || hasClaimedToday || !isRoomReady || isActionPending) return;
     setIsClaiming(true);
     setErrorMsg(null);
     soundManager.playClick();
@@ -123,7 +135,48 @@ export function CoinBalanceDropdown({
     }
   };
 
-  if (walletStatus !== 'ready') return null;
+  if (walletStatus !== 'ready') {
+    const isInUse = walletStatus === 'in_use';
+    const hasFailed = !isWalletLoading && Boolean(walletLoadError);
+    const canRetryWallet = !isWalletLoading && isRoomReady;
+    return (
+      <div id={id} className={cn('relative shrink-0', className)}>
+        <button
+          type="button"
+          disabled={!canRetryWallet}
+          onClick={() => {
+            soundManager.playClick();
+            void loadWallet(true);
+          }}
+          title={
+            walletLoadError ||
+            (isInUse
+              ? 'Coins reserved in another room. Click to recheck.'
+              : 'Loading wallet balance…')
+          }
+          className={cn(
+            'flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 min-h-[40px] rounded-xl border text-xs font-semibold transition-all select-none',
+            isInUse
+              ? 'bg-amber-950/60 border-amber-400/45 text-amber-200 hover:bg-amber-950/80 cursor-pointer disabled:opacity-60'
+              : hasFailed
+              ? 'bg-rose-950/60 border-rose-400/45 text-rose-200 hover:bg-rose-950/80 cursor-pointer disabled:opacity-60'
+              : 'bg-[#050811] border-[#d8b36a]/35 text-[#f0d89e] cursor-default'
+          )}
+        >
+          {isWalletLoading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#f0d89e]" />
+          ) : isInUse ? (
+            <Lock className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+          ) : (
+            <RefreshCw className="w-3.5 h-3.5 shrink-0 text-rose-300" />
+          )}
+          <span className="whitespace-nowrap">
+            {isWalletLoading ? 'Syncing…' : isInUse ? 'In Use' : hasFailed ? 'Retry Wallet' : 'Syncing…'}
+          </span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} id={id} className={cn('relative shrink-0', className)}>
@@ -247,7 +300,7 @@ export function CoinBalanceDropdown({
                   <button
                     type="button"
                     role="menuitem"
-                    disabled={hasClaimedToday || isClaiming}
+                    disabled={hasClaimedToday || isClaiming || !isRoomReady || isActionPending}
                     onClick={() => void handleDailyClaim()}
                     className={cn(
                       'h-8 min-w-[78px] px-2.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider flex items-center justify-center gap-1 shrink-0 transition-all border',

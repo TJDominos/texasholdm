@@ -11,6 +11,7 @@ import { AnimatePresence } from 'motion/react';
 import { ConfirmModal } from './components/blackjack/ConfirmModal';
 import { PrivateTablePinGate } from './components/blackjack/PrivateTablePinGate';
 import { PrivateSettlementReceiptBanner } from './components/blackjack/PrivateTableFinanceModals';
+import { WalletStatusBanner } from './components/blackjack/WalletStatusBanner';
 import { initRandseedRuntime, markRandseedGameReady } from './lib/randseedRuntime';
 import { initRandseedAgentBridge, stopRandseedAgentBridge } from './lib/randseedAgentBridge';
 
@@ -27,10 +28,6 @@ function GameLayout() {
     recentPrivateSettlements,
     roomStatus,
     hasReceivedRoomSnapshot,
-    walletStatus,
-    isWalletLoading,
-    walletLoadError,
-    loadWallet,
     isMatchTransitioning,
     verifyTableCode,
     unlockTableBalance,
@@ -421,26 +418,7 @@ function GameLayout() {
           )}
         </AnimatePresence>
         
-        {hasReceivedRoomSnapshot && walletStatus !== 'ready' && (
-          <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 border-b border-[#d8b36a]/30 bg-[#101c34] px-4 py-2.5 text-sm text-[#f5e6c8]">
-            <span role="status">
-              {isWalletLoading ? 'Loading your wallet…' :
-                walletLoadError || (walletStatus === 'in_use'
-                  ? 'Your Coins are reserved in another room.'
-                  : 'Waiting for your wallet…')}
-            </span>
-            {!isWalletLoading && (
-              <button
-                type="button"
-                onClick={() => void loadWallet()}
-                disabled={roomStatus !== 'connected' || isMatchTransitioning}
-                className="rounded-md border border-[#d8b36a]/40 px-3 py-1 font-semibold hover:bg-white/10 disabled:opacity-50"
-              >
-                Retry wallet
-              </button>
-            )}
-          </div>
-        )}
+        <WalletStatusBanner />
         <Routes>
           <Route path="/" element={<HomeView onSelectTable={handleTableSelect} onNavigate={handleNavigate} />} />
           <Route path="/t/:id" element={<BlackjackTable onNavigate={handleNavigate} onToggleSidebar={() => setShowSidebar(true)} isSidebarOpen={showSidebar} />} />

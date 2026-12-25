@@ -20,6 +20,7 @@ interface TableSeatButtonProps {
   shakeSeats: boolean;
   isPending?: boolean;
   isInteractionLocked?: boolean;
+  disabledReason?: string;
   isDisconnected?: boolean;
   isActiveTurn?: boolean;
   isDealerButton?: boolean;
@@ -45,6 +46,7 @@ export function TableSeatButton({
   shakeSeats,
   isPending = false,
   isInteractionLocked = false,
+  disabledReason,
   isDisconnected = false,
   isActiveTurn = false,
   isDealerButton = false,
@@ -89,6 +91,9 @@ export function TableSeatButton({
       setLockedSeatStep(null);
     }
   }, [seatStepKey, lockedSeatStep]);
+
+  const isPendingRef = useRef<boolean>(isPending);
+  isPendingRef.current = isPending;
 
   useEffect(() => {
     if (prevIsPendingRef.current && !isPending) {
@@ -138,13 +143,19 @@ export function TableSeatButton({
     if (lockedSeatStepRef.current === seatStepKey) return;
     lockedSeatStepRef.current = seatStepKey;
     setLockedSeatStep(seatStepKey);
+    onClick();
+    setTimeout(() => {
+      if (!isPendingRef.current && lockedSeatStepRef.current === seatStepKey) {
+        lockedSeatStepRef.current = null;
+        setLockedSeatStep((cur) => (cur === seatStepKey ? null : cur));
+      }
+    }, 350);
     setTimeout(() => {
       if (lockedSeatStepRef.current === seatStepKey) {
         lockedSeatStepRef.current = null;
         setLockedSeatStep((cur) => (cur === seatStepKey ? null : cur));
       }
     }, 3500);
-    onClick();
   };
 
   return (
@@ -182,7 +193,7 @@ export function TableSeatButton({
             ? `${botPersona.name} · ${botPersona.styleLabel}`
             : isSeated
             ? seatName
-            : `Sit at Seat ${displaySeatNum}`
+            : disabledReason || `Sit at Seat ${displaySeatNum}`
         }
         disabled={isDisabled}
         onPointerDown={(e) => {

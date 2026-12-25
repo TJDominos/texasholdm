@@ -196,12 +196,22 @@ export function createTableActions(set: SetFn, get: GetFn) {
       _currency: 'Gcoin' | 'Bonus' = 'Gcoin',
       buyInAmount?: number
     ): Promise<ActionOutcome> => {
-      const user = get().currentUser;
+      const { currentUser: user, walletStatus } = get();
       if (!user) {
         return {
           ok: false,
           code: 'NO_USER',
           error: 'Player session is not ready yet. Please wait a moment and try again.',
+        };
+      }
+      if (walletStatus !== 'ready') {
+        return {
+          ok: false,
+          code: walletStatus === 'in_use' ? 'WALLET_IN_USE' : 'WALLET_LOADING',
+          error:
+            walletStatus === 'in_use'
+              ? 'Your Coins are reserved for play in another room.'
+              : 'Wait for your wallet to finish loading before taking a seat.',
         };
       }
 
@@ -302,18 +312,44 @@ export function createTableActions(set: SetFn, get: GetFn) {
       dispatchConfirmedOnlineAction({ action: 'unlock_table_balance', tableId }),
 
     refillGameCoins: async (tableId?: string): Promise<ActionOutcome> => {
-      const targetTableId = tableId || get().activeTableId || Object.keys(get().tables)[0];
-      const res = await dispatchConfirmedOnlineAction({
-        action: 'claim_refill',
-        ...(targetTableId ? { tableId: targetTableId } : {}),
-      });
-      if (!res.ok && res.code === 'DAILY_ALREADY_CLAIMED') {
+      const { walletStatus, isHostedWallet, activeTableId, tables } = get();
+      if (walletStatus !== 'ready') {
         return {
-          ...res,
-          error: "Today's free 1,000 Coins have already been claimed. Come back tomorrow!",
+          ok: false,
+          code: walletStatus === 'in_use' ? 'WALLET_IN_USE' : 'WALLET_LOADING',
+          error:
+            walletStatus === 'in_use'
+              ? 'Your Coins are reserved for play in another room.'
+              : 'Wait for your wallet to finish loading before claiming Coins.',
         };
       }
-      return res;
+      if (isHostedWallet) {
+        return {
+          ok: false,
+          code: 'DAILY_CLAIM_TIME_UNAVAILABLE',
+          error: 'Daily Coins are unavailable in this room.',
+        };
+      }
+      const claimKey = 'account:claim_refill';
+      const existing = inFlightTableStepPromises.get(claimKey);
+      if (existing) return existing;
+      const targetTableId = tableId || activeTableId || Object.keys(tables)[0];
+      const promise = dispatchConfirmedOnlineAction({
+        action: 'claim_refill',
+        ...(targetTableId ? { tableId: targetTableId } : {}),
+      })
+        .then((res) => {
+          if (!res.ok && res.code === 'DAILY_ALREADY_CLAIMED') {
+            return {
+              ...res,
+              error: "Today's free 1,000 Coins have already been claimed. Come back tomorrow!",
+            };
+          }
+          return res;
+        })
+        .finally(() => inFlightTableStepPromises.delete(claimKey));
+      inFlightTableStepPromises.set(claimKey, promise);
+      return promise;
     },
 
     tipPlayer: async (

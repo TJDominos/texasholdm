@@ -7,7 +7,11 @@ import {
 } from "@randseed/game-sdk";
 import { isPreviewSandboxAllowed } from "./env";
 import { formatActionRejectionCode, formatRoomErrorMessage } from "./errorFormat";
-import { createRoomActionReconciler, roomActionScope } from "./roomActionReconciliation";
+import {
+  createRoomActionReconciler,
+  isReconciledAction,
+  roomActionScope,
+} from "./roomActionReconciliation";
 import {
   attachFreshActionGuardFromSnapshot,
   isIntentStillValidOnNewerSnapshot,
@@ -22,7 +26,15 @@ import {
  */
 const MAX_STALE_TICK_RETRIES = 2;
 const LOCAL_INPUT_REJECTIONS = new Set([
-  "NOT_CONNECTED", "INPUT_PENDING", "INVALID_INPUT", "INVALID_ACTION_ID",
+  "NOT_CONNECTED",
+  "INPUT_PENDING",
+  "INVALID_INPUT",
+  "INVALID_ACTION_ID",
+  "ROOM_SCOPE_CHANGED",
+  "GAME_SCOPE_MISMATCH",
+  "CAPABILITY_UNAVAILABLE",
+  "ROOM_SDK_UPGRADE_REQUIRED",
+  "SECURE_RANDOM_UNAVAILABLE",
 ]);
 const PENDING_MESSAGE = "The previous action is awaiting confirmation. Check its result before retrying.";
 
@@ -83,6 +95,25 @@ async function waitForMatchRolloverIfOver(
   }
   const cur = ctx.getRoomClient();
   return !isSnapshotGameOver(cur?.snapshot ?? ctx.getLatestSnapshot());
+}
+
+async function waitForNewerTick(
+  ctx: ConfirmedActionContext,
+  submittedTick: number,
+  maxWaitMs = 250
+): Promise<RoomSnapshot | undefined> {
+  const readSnap = () => ctx.getRoomClient()?.snapshot ?? ctx.getLatestSnapshot();
+  let snap = readSnap();
+  if (typeof snap?.tick === "number" && snap.tick > submittedTick) return snap;
+  const start = Date.now();
+  while (Date.now() - start < maxWaitMs) {
+    await new Promise((r) => setTimeout(r, 25));
+    const client = ctx.getRoomClient();
+    if (!client || client.status !== "connected") return undefined;
+    snap = client.snapshot ?? ctx.getLatestSnapshot();
+    if (typeof snap?.tick === "number" && snap.tick > submittedTick) return snap;
+  }
+  return snap;
 }
 
 export async function executeConfirmedRoomAction(
@@ -171,16 +202,20 @@ export async function executeConfirmedRoomAction(
       }
       const activePlayerId = allocation.playerId;
 
-      const key = roomActionScope(allocation, submittedSnap, action);
-      const previous = ctx.actionReconciler.check(key, allocation, submittedSnap);
-      if (previous === "pending") {
-        return { ok: false, code: "ACTION_UNRESOLVED", error: PENDING_MESSAGE };
-      }
-      if (previous) {
-        ctx.actionReconciler.finish(key);
-        return previous.status === "applied"
-          ? { ok: false, code: "PRIOR_ACTION_CONFIRMED", error: "Your previous action was confirmed. Review the updated game before starting a new action." }
-          : { ok: false, code: previous.code, error: formatActionRejectionCode(previous.code) };
+      const actionName = String(action.action ?? "");
+      const useReconciler = isReconciledAction(actionName);
+      const key = useReconciler ? roomActionScope(allocation, submittedSnap, action) : "";
+      if (useReconciler) {
+        const previous = ctx.actionReconciler.check(key, allocation, submittedSnap);
+        if (previous === "pending") {
+          return { ok: false, code: "ACTION_UNRESOLVED", error: PENDING_MESSAGE };
+        }
+        if (previous) {
+          ctx.actionReconciler.finish(key);
+          return previous.status === "applied"
+            ? { ok: false, code: "PRIOR_ACTION_CONFIRMED", error: "Your previous action was confirmed. Review the updated game before starting a new action." }
+            : { ok: false, code: previous.code, error: formatActionRejectionCode(previous.code) };
+        }
       }
 
       // Compute the guard from the current snapshot after resolving any earlier intent.
@@ -191,7 +226,7 @@ export async function executeConfirmedRoomAction(
 
       const actionId = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) =>
         byte.toString(16).padStart(2, "0")).join("");
-      if (!ctx.actionReconciler.begin(key, actionId, allocation, submittedSnap.matchId)) {
+      if (useReconciler && !ctx.actionReconciler.begin(key, actionId, allocation, submittedSnap.matchId)) {
         return { ok: false, code: "ACTION_UNRESOLVED", error: PENDING_MESSAGE };
       }
       try {
@@ -200,7 +235,7 @@ export async function executeConfirmedRoomAction(
             (receipt.status !== "applied" && receipt.status !== "rejected")) {
           return { ok: false, code: "ACTION_UNRESOLVED", error: PENDING_MESSAGE };
         }
-        ctx.actionReconciler.finish(key);
+        if (useReconciler) ctx.actionReconciler.finish(key);
         if (receipt.status === "applied") {
           return { ok: true };
         }
@@ -216,8 +251,18 @@ export async function executeConfirmedRoomAction(
           err.status === 409 &&
           err.code === "ROOM_CONFLICT" &&
           err.inputConflict === "stale_tick";
-        const definitive = isStaleTickConflict || (errorCode !== undefined && LOCAL_INPUT_REJECTIONS.has(errorCode));
-        if (definitive) ctx.actionReconciler.finish(key);
+        const isDefinitiveClient4xx =
+          err instanceof RoomClientError &&
+          typeof err.status === "number" &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 409;
+        const definitive =
+          !useReconciler ||
+          isStaleTickConflict ||
+          isDefinitiveClient4xx ||
+          (errorCode !== undefined && LOCAL_INPUT_REJECTIONS.has(errorCode));
+        if (useReconciler && definitive) ctx.actionReconciler.finish(key);
 
         if (!isStaleTickConflict || attempt >= MAX_STALE_TICK_RETRIES) {
           return {
@@ -227,9 +272,9 @@ export async function executeConfirmedRoomAction(
           };
         }
 
+        const nextSnap = await waitForNewerTick(ctx, submittedTick);
         const nextClient = ctx.getRoomClient();
         const nextAlloc = nextClient?.allocation;
-        const nextSnap = nextClient?.snapshot ?? ctx.getLatestSnapshot();
         const sameContext =
           Boolean(nextClient && nextClient.status === "connected") &&
           (!pinnedRoomId || nextAlloc?.roomId === pinnedRoomId) &&

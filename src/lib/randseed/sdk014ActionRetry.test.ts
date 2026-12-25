@@ -334,3 +334,75 @@ test("a late recipient outcome remains available after reload and prevents a sec
   assert.equal((await executeConfirmedRoomAction(afterReload.ctx, action)).code, "PRIOR_ACTION_CONFIRMED");
   assert.equal(afterReload.getAttempts(), 0);
 });
+
+test("load_wallet timeout does not lock actionReconciler so retry succeeds cleanly", async () => {
+  let saved: string | null = null;
+  const storage = {
+    getItem: () => saved,
+    setItem: (_key: string, value: string) => { saved = value; },
+  };
+  const pendingWalletState = {
+    mode: "regular",
+    phase: "betting",
+    roundsPlayed: 0,
+    seats: [{ playerId: null }],
+    self: { playerId: "p_human", privateState: { playerId: "p_human", walletStatus: "pending", walletCoins: null } },
+  };
+
+  let callCount = 0;
+  const harness = createHarness(makeSnapshot(1, pendingWalletState), async (_data, _attempt, _setSnap, actionId) => {
+    callCount += 1;
+    if (callCount === 1) {
+      throw new RoomClientError("ACTION_RECEIPT_TIMEOUT", "Timed out", 0);
+    }
+    return {
+      actionId,
+      playerId: "p_human",
+      expectedTick: 1,
+      committedTick: 2,
+      status: "applied",
+    };
+  }, storage);
+
+  const first = await executeConfirmedRoomAction(harness.ctx, { action: "load_wallet" });
+  assert.equal(first.ok, false);
+  assert.equal(first.code, "ACTION_RECEIPT_TIMEOUT");
+
+  const second = await executeConfirmedRoomAction(harness.ctx, { action: "load_wallet" });
+  assert.equal(second.ok, true);
+  assert.equal(harness.getAttempts(), 2);
+});
+
+test("orphaned pending account action from a previous room clears once the new room has authoritative wallet state", async () => {
+  let saved: string | null = null;
+  const storage = {
+    getItem: () => saved,
+    setItem: (_key: string, value: string) => { saved = value; },
+  };
+  const action = { action: "join_seat", tableId: "table_1", seatIndex: 0 };
+  const state = {
+    mode: "regular",
+    phase: "betting",
+    roundsPlayed: 0,
+    seats: [{ playerId: null }],
+    self: { playerId: "p_human", privateState: { playerId: "p_human", walletStatus: "ready", walletCoins: 1000 } },
+  };
+
+  const oldRoom = createHarness(makeSnapshot(5, state), async () => {
+    throw new RoomClientError("ACTION_RECEIPT_TIMEOUT", "Timed out", 0);
+  }, storage);
+  assert.equal((await executeConfirmedRoomAction(oldRoom.ctx, action)).code, "ACTION_RECEIPT_TIMEOUT");
+
+  const newMatchSnap: RoomSnapshot = { ...makeSnapshot(1, state), matchId: "room_2_m1" };
+  const newRoom = createHarness(newMatchSnap, async (_data, _attempt, _setSnap, actionId) => ({
+    actionId,
+    playerId: "p_human",
+    expectedTick: 1,
+    committedTick: 2,
+    status: "applied",
+  }), storage);
+  const res = await executeConfirmedRoomAction(newRoom.ctx, action);
+  assert.equal(res.ok, true);
+  assert.equal(newRoom.getAttempts(), 1);
+});
+

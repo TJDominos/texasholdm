@@ -8,7 +8,7 @@ import { LogOut, Volume2, VolumeX, Menu, BookOpen, Users, Landmark, Loader2, Tre
 import { AnimatePresence } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { soundManager } from '@/lib/sounds';
-import { isRandseedPlatformHosted, setRandseedMuted } from '@/lib/randseedRuntime';
+import { setRandseedMuted } from '@/lib/randseedRuntime';
 import { isSeatWaitingForNextRound } from '@/lib/turnCapabilities';
 import { useTableLifecycle } from '@/hooks/useTableLifecycle';
 import { HoldemTableFelt } from '@/components/blackjack/HoldemTableFelt';
@@ -33,7 +33,7 @@ export function RegularTableView({
   const {
     tables, activeTableId, currentUser, disconnectedPlayerIds, leaveTable, joinTable,
     buyInTableChips, depositLiquidity, withdrawLiquidity, closeTable, startGame,
-    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay,
+    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, isHostedWallet, walletStatus,
     roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
@@ -112,9 +112,8 @@ export function RegularTableView({
       if (isPrivateSession) {
         setBuyInModalState({ mode: 'topup' });
       } else {
-        const hosted = isRandseedPlatformHosted();
         const todayKey = new Date().toISOString().slice(0, 10);
-        const canClaimDaily = !hosted && lastDailyClaimDay !== todayKey;
+        const canClaimDaily = !isHostedWallet && !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
         if (canClaimDaily) {
           setConfirmAction({
             title: 'Daily Free +1,000 Coins',
@@ -127,7 +126,7 @@ export function RegularTableView({
         } else {
           setConfirmAction({
             title: 'Insufficient Coins',
-            message: hosted
+            message: isHostedWallet
               ? 'You need Coins in your wallet to start a hand.'
               : "Your balance is 0 and today's free 1,000 Coins have already been claimed.",
             confirmText: 'OK',
@@ -205,7 +204,7 @@ export function RegularTableView({
     const seat = table.seats[seatIndex];
     if (!seat) return;
     if (seat.userId !== null && seat.userId !== currentUser.id) return;
-    if (seat.userId === null && !table.actionGuards?.joinSeatBySeat?.[String(seatIndex)]) return;
+    if (seat.userId === null && (walletStatus !== 'ready' || !table.actionGuards?.joinSeatBySeat?.[String(seatIndex)])) return;
 
     const isMidHand = table.status !== 'waiting';
     const isMyActiveHandSeat =
@@ -458,7 +457,8 @@ export function RegularTableView({
               buyInModalState.mode === 'sit' &&
               buyInModalState.seatIndex !== undefined
             ) {
-              await joinTable(table.id, buyInModalState.seatIndex, 'Gcoin');
+              const joinRes = await joinTable(table.id, buyInModalState.seatIndex, 'Gcoin');
+              if (!joinRes.ok) return joinRes;
             }
             return res;
           }}

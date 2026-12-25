@@ -95,13 +95,19 @@ export function formatActionRejectionCode(code?: string): string {
       return "Wallet storage is disabled on this host.";
     case "GAME_DATA_SCOPE_UNAVAILABLE":
     case "GAME_DATA_UNAVAILABLE":
+    case "GAME_DATA_TRANSPORT_ERROR":
+    case "GAME_DATA_HTTP_ERROR":
+    case "GAME_DATA_INVALID_RESPONSE":
     case "WALLET_DATA_UNAVAILABLE":
-      return "Wallet storage is temporarily unavailable.";
+      return "Wallet storage is temporarily unavailable. Please retry in a moment.";
     case "WALLET_RETIRED":
       return "This wallet is no longer available.";
     case "WALLET_CHECKPOINT_REQUIRED":
     case "WALLET_CHECKPOINT_MISMATCH":
       return "The room needs its saved state to load this wallet.";
+    case "WALLET_INVALID_RECORD":
+    case "WALLET_INVALID_COMMIT":
+    case "WALLET_INVALID_BALANCE":
     case "WALLET_UNAVAILABLE":
       return "The room could not load your wallet.";
     case "WALLET_CHANGED":
@@ -112,6 +118,18 @@ export function formatActionRejectionCode(code?: string): string {
       return "Settle the table's chips and host funds before making this change.";
     case "WALLET_BATCH_TOO_LARGE":
       return "Too many Coin changes were requested at once. Try again.";
+    case "PLAYER_NOT_IN_ROOM":
+      return "Your session is rejoining the room. Please wait a moment and try again.";
+    case "PRIOR_ACTION_CONFIRMED":
+      return "Your previous action was already confirmed on the table.";
+    case "MATCH_TRANSITIONING":
+      return "The room is transitioning between rounds. Please try again in a moment.";
+    case "INVALID_SEAT":
+      return "That seat is not available at this table.";
+    case "UNSUPPORTED_TABLE":
+      return "This action is not supported on the current table.";
+    case "RECIPIENT_NOT_FOUND":
+      return "Selected recipient is no longer in this room.";
     case "REFILL_NOT_ELIGIBLE":
       return "Daily free 1,000 Coins can only be claimed once per day.";
     case "CANNOT_TIP_SELF":

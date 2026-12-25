@@ -10,7 +10,7 @@ import {
 import { AnimatePresence } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { soundManager } from '@/lib/sounds';
-import { isRandseedPlatformHosted, setRandseedMuted } from '@/lib/randseedRuntime';
+import { setRandseedMuted } from '@/lib/randseedRuntime';
 import { useTableLifecycle } from '@/hooks/useTableLifecycle';
 import { HoldemTableFelt } from '@/components/blackjack/HoldemTableFelt';
 import { TableBottomDock } from '@/components/blackjack/TableBottomDock';
@@ -35,7 +35,7 @@ export function TournamentTableView({
 }) {
   const {
     tables, activeTableId, currentUser, joinTable, leaveTable, startGame,
-    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay,
+    gameRecords: allGameRecords, refillGameCoins, lastDailyClaimDay, isHostedWallet, walletStatus,
     roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending,
   } = useGameStore();
 
@@ -183,7 +183,7 @@ export function TournamentTableView({
 
     const seat = table.seats[seatIndex];
     if (!seat || seat.userId !== null) return;
-    if (!table.actionGuards?.joinSeatBySeat?.[String(seatIndex)]) return;
+    if (walletStatus !== 'ready' || !table.actionGuards?.joinSeatBySeat?.[String(seatIndex)]) return;
 
     soundManager.playClick(0);
 
@@ -211,7 +211,7 @@ export function TournamentTableView({
     const lockedAllowance = trn?.startingChips || 5000;
     const canAffordTicket = (currentUser.balance || 0) >= ticketPriceCoins;
     const todayKey = new Date().toISOString().slice(0, 10);
-    const canClaimDaily = !isRandseedPlatformHosted() && lastDailyClaimDay !== todayKey;
+    const canClaimDaily = !isHostedWallet && !(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
 
     setConfirmAction({
       title: 'Purchase Tournament Ticket',

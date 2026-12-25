@@ -310,9 +310,11 @@ export interface GameStore {
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   hasReceivedRoomSnapshot: boolean;
+  isHostedWallet: boolean;
   walletStatus: 'pending' | 'in_use' | 'ready';
   isWalletLoading: boolean;
   walletLoadError: string | null;
+  walletLoadCode: string | null;
   isMatchTransitioning: boolean;
   isActionPending: boolean;
   personalArchive: PersonalArchiveData;
@@ -325,7 +327,7 @@ export interface GameStore {
   fetchGameOwnerStatus: () => Promise<boolean>;
   login: (name: string, overrideUserId?: string, avatar?: string, isCreator?: boolean) => Promise<void>;
   reconnectRoom: () => Promise<void>;
-  loadWallet: () => Promise<void>;
+  loadWallet: (manual?: boolean) => Promise<void>;
   syncStateFromServer: (pullRemote?: boolean) => Promise<void>;
   setCreatorIdentity: (isCreator: boolean, creatorName?: string) => Promise<void>;
   verifyPublisher: () => Promise<boolean>;

@@ -54,6 +54,10 @@ export function applyRoomLevelAction(
     return { status: "applied" };
   }
 
+  if (data.action === "load_wallet") {
+    return { status: "applied" };
+  }
+
   if (data.action === "buy_coins") {
     return { status: "rejected", code: "PURCHASE_UNAVAILABLE" };
   }

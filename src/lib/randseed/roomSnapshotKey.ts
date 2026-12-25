@@ -27,8 +27,19 @@ export function getRoomSnapshotKey(
       ? (snapshot.state as Record<string, unknown>)
       : null;
   const viewRev = typeof stateRec?.viewRev === "number" ? stateRec.viewRev : 0;
+  const selfRec =
+    stateRec?.self && typeof stateRec.self === "object" && !Array.isArray(stateRec.self)
+      ? (stateRec.self as Record<string, unknown>)
+      : null;
+  const privateState =
+    selfRec?.privateState && typeof selfRec.privateState === "object" && !Array.isArray(selfRec.privateState)
+      ? (selfRec.privateState as Record<string, unknown>)
+      : null;
+  const walletStatus = typeof privateState?.walletStatus === "string" ? privateState.walletStatus : "";
+  const walletCoins =
+    typeof privateState?.walletCoins === "number" ? String(privateState.walletCoins) : "";
   const outcomesLen = readPrivateActionOutcomes(stateRec, allocPlayerId).length;
-  return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${outcomesLen}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
+  return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${walletStatus}:${walletCoins}:${outcomesLen}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
 }
 
 export function extractRoomSnapshotState(snapshot: RoomSnapshot): Record<string, unknown> | null {

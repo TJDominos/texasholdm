@@ -88,7 +88,7 @@ export function TableSeatNode({
       ? holdem!.bigBlindSeatIndex === origIdx
       : false;
 
-  const { roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending } =
+  const { roomStatus, hasReceivedRoomSnapshot, isMatchTransitioning, isActionPending, walletStatus } =
     useGameStore();
   const isRoomBusy =
     roomStatus !== 'connected' ||
@@ -96,12 +96,19 @@ export function TableSeatNode({
     isMatchTransitioning ||
     isActionPending;
   const hasJoinSeatGuard = Boolean(table.actionGuards?.joinSeatBySeat?.[String(origIdx)]);
+  const isWalletBlocked = !isOccupied && walletStatus !== 'ready';
+  const walletBlockedReason = !isWalletBlocked
+    ? undefined
+    : walletStatus === 'in_use'
+    ? 'Your Coins are reserved in another room'
+    : 'Waiting for your wallet to finish loading…';
 
   // On regular tables, empty seats and own mid-hand waiting seat remain interactive during 'playing'
   const canInteractMidHand =
     !isTournament && table.status === 'playing' && (!isOccupied || (isMe && !seat.hand));
   const isInteractionLocked =
     isRoomBusy ||
+    isWalletBlocked ||
     (!isOccupied && !hasJoinSeatGuard) ||
     (table.status !== 'waiting' && !canInteractMidHand);
 
@@ -223,6 +230,7 @@ export function TableSeatNode({
         shakeSeats={shakeSeats}
         isPending={pendingSeatIndex === origIdx}
         isInteractionLocked={isInteractionLocked}
+        disabledReason={walletBlockedReason}
         isWaitingNextRound={isWaitingNextRound}
         chipStack={chipStack}
         isActiveTurn={isActiveTurn}
